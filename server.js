@@ -41,6 +41,7 @@ const BLOXGATE_API_KEY = envOf('BLOXGATE_API_KEY', { token: true });
 const BLOXGATE_ADMIN_USERNAME = envOf('BLOXGATE_ADMIN_USERNAME') || 'Mooni';
 const BLOXGATE_ADMIN_PASSWORD = envOf('BLOXGATE_ADMIN_PASSWORD', { token: true });
 const { accessForUser, isBloxgateRequest, removeExpiredGrants } = require('./bloxgate');
+const { createGame3dGate, readPem } = require('./game3d-gate');
 const BLOXGATE_ADMIN_HTML = fs.readFileSync(__dirname + '/bloxgate-admin.html', 'utf8');
 
 function hasBloxgateAdminAccess(headers) {
@@ -1422,6 +1423,38 @@ async function handleAuth(req, res, url, cors) {
   return false;
 }
 
+/**
+ * ยศนี้ยังใช้ได้ไหม (game3d / candy / farmer / diamond / parkour / parkourv2 / speedrun)
+ * ตัดสินแบบเดียวกับ /auth/recheck: มียศในดิส + ยศยังไม่หมดอายุ + เวลาใช้แอปยังไม่หมด · ดิสที่สอง = ผ่านทุกยศ
+ * เช็คสดกับดิสไม่ได้ (ไม่มีบอท / ดิสล่ม) => ใช้ยศที่อยู่ในบัตรผ่าน ไม่เตะคนที่จ่ายแล้วออกเพราะดิสล่ม
+ */
+const GATE_ROLE_IDS = () => ({
+  game3d: D.game3dRoleId, candy: D.candyRoleId, farmer: D.farmerRoleId, diamond: D.diamondRoleId,
+  parkour: D.parkourRoleId, parkourv2: D.parkourv2RoleId, speedrun: D.speedrunRoleId,
+});
+async function gateRoleOk(uid, session, flag) {
+  const roleId = GATE_ROLE_IDS()[flag];
+  if (!roleId) return false;
+  const rec = STORE_ENABLED ? await getAccess(uid) : null;
+  const permanent = await botCheckGuild2(uid);
+  if (permanent) return true;
+  if (!accessActive(rec)) return false;
+  if (!D.botToken) return !!session[flag];
+  const chk = await botCheckMember(uid);
+  if (chk.error) return !!session[flag];
+  if (!chk[flag]) return false;
+  const exp = STORE_ENABLED ? (await getRoleExpMap())[`${uid}:${roleId}`] : 0;
+  return !(exp && exp <= Date.now());
+}
+
+const game3dGate = createGame3dGate({
+  verifySession,
+  roleOk: gateRoleOk,
+  privateKey: readPem(process.env.GAME3D_TICKET_KEY),
+  ghToken: envOf('GAME3D_GH_TOKEN', { token: true }),
+  repo: envOf('GAME3D_REPO') || 'kxmzzz/mooni-games',
+});
+
 const ADMIN_HTML = `<!DOCTYPE html><html lang="th"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mooni — ส่งประกาศถึงทุกคน</title>
@@ -2043,6 +2076,7 @@ const server = http.createServer((req, res) => {
       autoSlip: AUTO_SLIP, freeQr: FREE_QR_AVAILABLE, ocr: OCR_AVAILABLE,
       discord: discordHealth,   // สถานะล่าสุดที่ relay คุยกับดิสคอร์ดได้ (ไม่มีข้อมูลลับ)
       uplimit: uplimit.status(),   // บอท Uplimit Media ที่รันอยู่ในโปรเซสนี้ (ไม่มีข้อมูลลับ)
+      game3d: game3dGate.configured(),   // ตั้ง GAME3D_TICKET_KEY / GAME3D_GH_TOKEN แล้วหรือยัง
       customApiBase: !!DC_CUSTOM_BASE,   // ยิงผ่านพร็อกซี่อยู่ไหม (ไม่โชว์ URL/รหัส)
     }));
   }
@@ -2071,6 +2105,15 @@ const server = http.createServer((req, res) => {
         writeResult: w, readResult: r,
       }));
     })().catch((e) => { try { res.writeHead(500); res.end(String(e.message)); } catch {} });
+    return;
+  }
+
+  // GAME 3D: ตั๋วเปิดเกมที่เซ็นแล้ว + ลิงก์โหลดไฟล์เกมจาก repo ส่วนตัว (ต้องมียศ GAME 3D)
+  if (req.method === 'POST' && (url.pathname === '/game3d/ticket' || url.pathname === '/game3d/download')) {
+    readJson(req, 16 * 1024)
+      .then((data) => (url.pathname === '/game3d/ticket' ? game3dGate.ticket(data) : game3dGate.download(data)))
+      .then((out) => { res.writeHead(out.code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(out.body)); })
+      .catch(() => { try { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"game3d request failed"}'); } catch {} });
     return;
   }
 
