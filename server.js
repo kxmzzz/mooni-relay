@@ -192,6 +192,8 @@ function accessActive(rec) {
 // ฐานของ Discord API — ตั้ง DISCORD_API_BASE เป็นพร็อกซี่ได้ ถ้า IP ของเซิร์ฟเวอร์ถูกดิสคอร์ดบล็อก
 const DC_CUSTOM_BASE = envOf('DISCORD_API_BASE');
 const DC_BASE = (DC_CUSTOM_BASE || 'https://discord.com/api').replace(/\/$/, '');
+// พร็อกซี่ล่ม (เช่นโฮสต์ฟรีหมดโควตา) → ยิงตรง discord.com แทนอัตโนมัติ ไม่ให้ล็อกอินพังทั้งระบบ
+const dcProxyFallback = require('./dc-proxy-fallback').installDiscordProxyFallback(DC_CUSTOM_BASE);
 const dcApi = (path) => `${DC_BASE}/v10${path}`;
 const ticketRequest = (path, options) => requestTicketDiscord(path, options, {
   customBase: DC_CUSTOM_BASE,
@@ -2077,7 +2079,8 @@ const server = http.createServer((req, res) => {
       discord: discordHealth,   // สถานะล่าสุดที่ relay คุยกับดิสคอร์ดได้ (ไม่มีข้อมูลลับ)
       uplimit: uplimit.status(),   // บอท Uplimit Media ที่รันอยู่ในโปรเซสนี้ (ไม่มีข้อมูลลับ)
       game3d: game3dGate.configured(),   // ตั้ง GAME3D_TICKET_KEY / GAME3D_GH_TOKEN แล้วหรือยัง
-      customApiBase: !!DC_CUSTOM_BASE,   // ยิงผ่านพร็อกซี่อยู่ไหม (ไม่โชว์ URL/รหัส)
+      customApiBase: !!DC_CUSTOM_BASE,
+      proxyFallback: { active: dcProxyFallback.skipUntil > Date.now(), count: dcProxyFallback.fallbacks, reason: dcProxyFallback.lastReason, at: dcProxyFallback.lastAt },   // ยิงผ่านพร็อกซี่อยู่ไหม (ไม่โชว์ URL/รหัส)
     }));
   }
 

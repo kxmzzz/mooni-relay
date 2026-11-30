@@ -26,7 +26,7 @@ async function startUplimit() {
   client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
     partials: [Partials.Channel],
-    ...(api ? { rest: { api } } : {}),
+    ...(api ? { rest: { api, makeRequest: (u, init) => globalThis.fetch(u, init) } } : {}),   // fetch ที่มีทางสำรองไป discord.com (dc-proxy-fallback.js)
   });
 
   client.once(Events.ClientReady, async (readyClient) => {

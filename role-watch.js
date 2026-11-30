@@ -18,7 +18,7 @@ function startRoleWatch({ token, guildIds, onChange, api }) {
   // api = พร็อกซี่ดิสคอร์ด (DISCORD_API_BASE) — IP ของ Render โดนดิสคอร์ดบล็อก REST ตรง ๆ ได้
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
-    ...(api ? { rest: { api } } : {}),
+    ...(api ? { rest: { api, makeRequest: (u, init) => globalThis.fetch(u, init) } } : {}),   // fetch ที่มีทางสำรองไป discord.com (dc-proxy-fallback.js)
   });
   const fire = (guildId, uid, why) => {
     if (!watched.has(guildId) || !uid) return;
