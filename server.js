@@ -81,8 +81,6 @@ const D = {
   parkourv2RoleId: envOf('DISCORD_PARKOURV2_ROLE_ID', { digits: true }) || '1556990934401683507',   // ยศ Parkour V2 (ปลดล็อกการ์ด Parkour V2)
   speedrunRoleId: envOf('DISCORD_SPEEDRUN_ROLE_ID', { digits: true }) || '1551020999070322698',   // ยศ Diamond Speedrun (ปลดล็อกการ์ด Diamond Speedrun)   // ยศ Parkour (ปลดล็อกการ์ด Parkour V1 ในหน้า Minecraft)
   game3dRoleId: envOf('DISCORD_GAME3D_ROLE_ID', { digits: true }) || '1569928515179257866',
-  // ยศสมาชิก Uplimit (ปุ่ม "รับยศสมาชิก" ในดิสหลัก) — ปลดล็อก GAME 3D ได้เหมือนยศ GAME 3D (ไม่มีวันหมดอายุของยศ)
-  uplimitRoleId: envOf('DISCORD_UPLIMIT_ROLE_ID', { digits: true }) || '1484626107721322747',
   fullRoleId: envOf('DISCORD_FULL_ROLE_ID', { digits: true }) || '1529357432000876644',     // ยศเต็ม: ล็อกอิน + ทุกหน้า (ไม่รวมเกม)
   basicRoleId: envOf('DISCORD_BASIC_ROLE_ID', { digits: true }) || '1529344448817791016',   // ยศบางหน้า: ล็อกอิน + หน้าทั่วไป (ไม่รวมเกม)   // ยศ GAME 3D (ปลดล็อกหน้า GAME 3D — เกมร้านข้าวตามสั่ง)
   botToken: envOf('DISCORD_BOT_TOKEN', { token: true }),          // โทเคนบอท — ใช้เช็คยศสดแบบเรียลไทม์ (ถอดยศแล้วรู้ทันที)
@@ -1119,10 +1117,10 @@ async function checkDiscordMember(accessToken) {
   const parkourv2 = D.parkourv2RoleId ? roles.includes(D.parkourv2RoleId) : false;   // ยศ Parkour V2 (ปลดล็อกการ์ด Parkour V2)
   const speedrun = D.speedrunRoleId ? roles.includes(D.speedrunRoleId) : false;   // ยศ Diamond Speedrun (ปลดล็อกการ์ด Diamond Speedrun)
   const game3d = D.game3dRoleId ? roles.includes(D.game3dRoleId) : false;   // ยศ GAME 3D (ปลดล็อกหน้า GAME 3D)
-  const uplimit = D.uplimitRoleId ? roles.includes(D.uplimitRoleId) : false;   // ยศสมาชิก Uplimit (ปลดล็อก GAME 3D)
-  // เข้าแอปได้ถ้ามียศ Mooni (รวมยศเต็ม/ยศบางหน้า) "หรือ" ยศ Minecraft "หรือ" ยศ GAME 3D / Uplimit — คนที่ไม่มียศ Mooni เข้าได้เฉพาะหน้าที่มียศ
-  const allowed = mooni || mc || game3d || uplimit;
-  return allowed ? { ok: true, name, uid, avatar, prime, mc, candy, farmer, diamond, parkour, parkourv2, speedrun, game3d, uplimit, mooni, roles } : { ok: false, reason: 'no_role', name, uid };
+  // เข้าแอปได้ถ้ามียศ Mooni (รวมยศเต็ม/ยศบางหน้า) "หรือ" ยศ Minecraft — คนที่ไม่มียศ Mooni เข้าได้เฉพาะหน้าที่มียศ
+  // ยศ GAME 3D ในดิสหลักไม่ปลดล็อกอะไรแล้ว — GAME 3D เปิดเฉพาะคนที่มียศ Uplimit (role2Id ในดิสที่สอง) ซึ่งล็อกอินได้อยู่แล้ว
+  const allowed = mooni || mc;
+  return allowed ? { ok: true, name, uid, avatar, prime, mc, candy, farmer, diamond, parkour, parkourv2, speedrun, game3d, mooni, roles } : { ok: false, reason: 'no_role', name, uid };
 }
 
 /**
@@ -1168,7 +1166,6 @@ async function botCheckMember(uid) {
         parkourv2: D.parkourv2RoleId ? roles.includes(D.parkourv2RoleId) : false,
         speedrun: D.speedrunRoleId ? roles.includes(D.speedrunRoleId) : false,
         game3d: D.game3dRoleId ? roles.includes(D.game3dRoleId) : false,
-        uplimit: D.uplimitRoleId ? roles.includes(D.uplimitRoleId) : false,
         name: m.nick || m.user?.global_name || m.user?.username || '',
         roles,
       };
@@ -1334,7 +1331,7 @@ async function handleAuth(req, res, url, cors) {
         const parkourOk = (!!check.parkour && !roleExpired(D.parkourRoleId)) || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
         const parkourv2Ok = (!!check.parkourv2 && !roleExpired(D.parkourv2RoleId)) || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
         const speedrunOk = (!!check.speedrun && !roleExpired(D.speedrunRoleId)) || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
-        const game3dOk = (!!check.game3d && !roleExpired(D.game3dRoleId)) || !!check.uplimit || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
+        const game3dOk = permanent;   // GAME 3D เปิดเฉพาะยศ Uplimit (role2Id ในดิสที่สอง) — ยศ GAME 3D ในดิสหลักไม่ปลดล็อกแล้ว
         // ส่งวันหมดอายุของแต่ละยศกลับไปด้วย — แอปเอาไปโชว์บนการ์ดแมพ (เหลืออีกกี่วัน)
         const roleExp = roleExpOf(check.uid, D, roleExpMap);
         const token = signSession({ uid: check.uid, name: check.name, prime: primeOk, mc: mcOk, candy: candyOk, farmer: farmerOk, diamond: diamondOk, parkour: parkourOk, parkourv2: parkourv2Ok, speedrun: speedrunOk, game3d: game3dOk, mooni: mooniOk, exp });
@@ -1401,7 +1398,7 @@ async function handleAuth(req, res, url, cors) {
     const parkourOk = (!!chk.parkour && !roleExpired(D.parkourRoleId)) || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
     const parkourv2Ok = (!!chk.parkourv2 && !roleExpired(D.parkourv2RoleId)) || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
     const speedrunOk = (!!chk.speedrun && !roleExpired(D.speedrunRoleId)) || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
-    const game3dOk = (!!chk.game3d && !roleExpired(D.game3dRoleId)) || !!chk.uplimit || permanent;   // ยศเกมของมันเอง หรือสิทธิ์ถาวร (ดิสที่สอง) — ยศแอปอื่นไม่ปลดล็อก
+    const game3dOk = permanent;   // GAME 3D เปิดเฉพาะยศ Uplimit (role2Id ในดิสที่สอง) — ยศ GAME 3D ในดิสหลักไม่ปลดล็อกแล้ว
     // ยังใช้แอปได้ถ้ายังมียศ Mooni / Minecraft / GAME 3D อย่างใดอย่างหนึ่ง
     const valid = (mooniOk || mcOk || game3dOk) && timeOk;
     const reason = (!mooniOk && !mcOk && !game3dOk) ? 'no_role' : !timeOk ? 'expired' : '';
@@ -1444,11 +1441,11 @@ async function gateRoleOk(uid, session, flag) {
   const rec = STORE_ENABLED ? await getAccess(uid) : null;
   const permanent = await botCheckGuild2(uid);
   if (permanent) return true;
+  if (flag === 'game3d') return false;   // GAME 3D = ยศ Uplimit (ดิสที่สอง) เท่านั้น
   if (!accessActive(rec)) return false;
   if (!D.botToken) return !!session[flag];
   const chk = await botCheckMember(uid);
   if (chk.error) return !!session[flag];
-  if (flag === 'game3d' && chk.uplimit) return true;   // ยศสมาชิก Uplimit = เล่น GAME 3D ได้ (แมพ Minecraft ไม่รวม)
   if (!chk[flag]) return false;
   const exp = STORE_ENABLED ? (await getRoleExpMap())[`${uid}:${roleId}`] : 0;
   return !(exp && exp <= Date.now());

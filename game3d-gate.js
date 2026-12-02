@@ -34,7 +34,7 @@ function roleForTag(tag) {
   return hit ? hit[1] : '';
 }
 const NAME_RE = /^[\w.-]{1,80}$/;
-const DENIED = 'ต้องมียศ GAME 3D หรือยศสมาชิก Uplimit — ทักแอดมินขอยศ';
+const DENIED = 'ต้องมียศ Uplimit ก่อนเล่น GAME 3D — ทักแอดมินขอยศ';
 const MAP_DENIED = 'ต้องมียศของแมพนี้ (หรือยศหมดอายุแล้ว) — ทักแอดมินขอยศ';
 
 /** env เก็บ PEM ได้ทั้งแบบตรง ๆ, แบบที่ขึ้นบรรทัดเป็น \n, หรือ base64 ของทั้งไฟล์ (สะดวกตอนวางใน Render) */
