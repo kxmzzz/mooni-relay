@@ -43,11 +43,14 @@ function sync() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;   // รอบก่อนยังไม่เสร็จ
   try {
-    const res = UrlFetchApp.fetch(RELAY + '/stats/sheet', { headers: { 'X-Sheet-Key': KEY }, muteHttpExceptions: true });
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const week = sheetOf(ss, WEEK_SHEET);
+    // ส่งลิงก์ชีตนี้ไปด้วย — บอทแปะลิงก์นี้ในโพสต์สรุปทุกสัปดาห์/ทุกเดือนใน Discord
+    const link = ss.getUrl() + '#gid=' + week.getSheetId();
+    const res = UrlFetchApp.fetch(RELAY + '/stats/sheet', { headers: { 'X-Sheet-Key': KEY, 'X-Sheet-Url': link }, muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw new Error('relay ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
     const data = JSON.parse(res.getContentText());
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    writeReports(sheetOf(ss, WEEK_SHEET), data.weeks || [], data.updatedAt);
+    writeReports(week, data.weeks || [], data.updatedAt);
     if (MONTH_SHEET) writeReports(sheetOf(ss, MONTH_SHEET), data.months || [], data.updatedAt);
     if (SUMMARY_SHEET) writeSummary(sheetOf(ss, SUMMARY_SHEET), data.weeks || [], data.months || []);
   } finally {

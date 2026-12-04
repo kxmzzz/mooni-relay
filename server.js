@@ -1462,13 +1462,12 @@ const playStats = createPlayStats({
   // ห้องที่บอทโพสต์สรุปทุกสัปดาห์/ทุกเดือน (+ ไฟล์ CSV) · เปลี่ยนได้ด้วย env STATS_CHANNEL_ID
   channelId: envOf('STATS_CHANNEL_ID', { digits: true }) || '1578474315031126107',
   // ลองบอท Uplimit Media ก่อน (ห้องอยู่ในดิส Uplimit) ไม่มีสิทธิ์ค่อยลองบอท Mooni
-  postDiscord: async (channelId, payload, file) => {
+  postDiscord: async (channelId, payload) => {
     let last = 'ยังไม่ได้ตั้งโทเคนบอท';
     for (const token of [require('./uplimit/config').token, D.botToken].filter(Boolean)) {
-      const fd = new FormData();
-      fd.append('payload_json', JSON.stringify(payload));
-      if (file) fd.append('files[0]', new Blob([file.data], { type: 'text/csv' }), file.name);
-      const r = await fetch(dcApi(`/channels/${channelId}/messages`), { method: 'POST', headers: { Authorization: `Bot ${token}` }, body: fd });
+      const r = await fetch(dcApi(`/channels/${channelId}/messages`), {
+        method: 'POST', headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
       if (r.ok) return { ok: true };
       let detail = ''; try { detail = (await r.json())?.message || ''; } catch {}
       last = `Discord ${r.status} ${detail}`.trim();
@@ -2160,6 +2159,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && url.pathname === '/stats/sheet') {
     const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
     if (!playStats.sheetKeyOk(req.headers['x-sheet-key'])) return send(401, { error: 'รหัส Google Sheet ไม่ถูกต้อง' });
+    playStats.setSheetUrl(req.headers['x-sheet-url']).catch(() => {});   // จำลิงก์ชีตไว้แปะในโพสต์ Discord
     playStats.sheetData().then((d) => send(200, d))
       .catch((e) => { console.error('[playstats] sheet:', e.message); try { send(500, { error: 'error' }); } catch {} });
     return;

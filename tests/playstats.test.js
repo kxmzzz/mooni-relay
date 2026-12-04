@@ -137,20 +137,12 @@ test('sheet data: last 4 weeks + last 2 months, rows without uid', async () => {
   assert.equal(d.months[1].rows[0].discord, 'Rage_B');
 });
 
-test('CSV has the sheet layout', async () => {
-  const { ps } = make();
-  await ps.ingest(body());
-  const csv = ps.toCsv(await ps.report('week', '2026-12-w1')).replace(/^\ufeff/, '').split('\r\n');
-  assert.equal(csv[0], 'ช่วงเวลา,บัญชี Discord,บัญชี Tiktok,UP-LAUNDRY นาที,UP-LAUNDRY มูลค่าของขวัญ,MN-RUN นาที,MN-RUN มูลค่าของขวัญ,รวม นาที,รวม มูลค่าของขวัญ');
-  assert.equal(csv[1], '1/12/2569 - 7/12/2569,Rage_B,@thisisboyd,5,6000,3,2500,8,8500');
-});
-
-test('posts the finished week and month once, after 9am the next day, with a CSV', async () => {
+test('posts the finished week and month once, after 9am the next day', async () => {
   let now = Date.UTC(2026, 11, 7, 10, 0);   // 7 ธ.ค. 17:00 ไทย — สัปดาห์ยังไม่จบ
   const posts = [];
   const ps = createPlayStats({
     verifySession: (t) => sessions[t] || null, isUplimit: async () => true, channelId: '1578474315031126107',
-    postDiscord: async (c, payload, file) => { posts.push({ c, payload, file }); return { ok: true }; },
+    postDiscord: async (c, payload) => { posts.push({ c, payload }); return { ok: true }; },
     now: () => now,
   });
   await ps.ingest(body());
@@ -163,7 +155,6 @@ test('posts the finished week and month once, after 9am the next day, with a CSV
   assert.equal(posts[0].c, '1578474315031126107');
   assert.match(posts[0].payload.embeds[0].title, /^📊 สรุปรายสัปดาห์ · วันที่ 1\/12\/2569 ถึง 7\/12\/2569$/);
   assert.match(posts[0].payload.embeds[0].description, /Rage_B\*\* @thisisboyd — UP-LAUNDRY 5 นาที \/ 6,000 เพชร · MN-RUN 3 นาที \/ 2,500 เพชร/);
-  assert.equal(posts[0].file.name, 'mooni-2026-12-w1.csv');
   assert.deepEqual(await ps.autoPost(), []);   // ไม่โพสต์ซ้ำ
   now = Date.UTC(2027, 0, 1, 3, 0);        // 1 ม.ค. 10:00 ไทย → จบสัปดาห์ 29–31 ธ.ค. + จบเดือน ธ.ค.
   assert.deepEqual((await ps.autoPost()).map((d) => d.tag), ['week:2026-12-w5', 'month:2026-12']);
@@ -190,4 +181,21 @@ test('post shows the date range, total diamonds and the top games by diamonds an
   const d = await ps.sheetData();
   assert.equal(d.weeks[3].summary.topCoins.name, 'UP-LAUNDRY');
   assert.equal(d.weeks[3].toTh, '7/12/2569');
+});
+
+test('post links the Google Sheet the script reported (and ignores other URLs)', async () => {
+  const posts = [];
+  const { ps } = make({ channelId: '1', postDiscord: async (c, payload) => { posts.push(payload); return { ok: true }; } });
+  await ps.postReport('week', '2026-12-w1');
+  assert.equal(posts[0].components, undefined);                  // ยังไม่รู้ลิงก์ = ไม่มีปุ่ม
+  assert.equal(await ps.setSheetUrl('https://evil.example/x'), false);
+  const url = 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=777';
+  assert.equal(await ps.setSheetUrl(url), true);
+  assert.equal(await ps.setSheetUrl(url), false);                // ไม่เปลี่ยน ไม่เขียนซ้ำ
+  await ps.postReport('week', '2026-12-w1');
+  const btn = posts[1].components[0].components[0];
+  assert.equal(btn.style, 5);
+  assert.equal(btn.url, url);
+  assert.equal(btn.label, 'เปิด Google Sheet');
+  assert.equal(posts[1].embeds[0].url, url);
 });

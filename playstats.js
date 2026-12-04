@@ -10,7 +10,7 @@
  * เก็บที่ Upstash: hash mooni:play:<YYYY-MM> field <uid>|<tiktok>|<day> → {g:{game:{n,ms,coins}}}
  *                 hash mooni:play:users uid → {name, tiktok, at} · key mooni:play:posted → [รายงานที่โพสต์แล้ว]
  *
- * Discord: จบสัปดาห์/จบเดือน → บอทโพสต์สรุป + ไฟล์ CSV เข้าห้อง channelId (หลัง 9 โมงเช้าวันถัดไป เวลาไทย)
+ * Discord: จบสัปดาห์/จบเดือน → บอทโพสต์สรุป + ปุ่มลิงก์ Google Sheet เข้าห้อง channelId (หลัง 9 โมงเช้าวันถัดไป เวลาไทย)
  * เขียน Upstash รวบทุก 5 นาที (และทันทีที่ปิดเกม) · ไม่มี Upstash = เก็บในหน่วยความจำอย่างเดียว
  */
 const crypto = require('crypto');
@@ -294,30 +294,29 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
 
   const minutes = (ms) => Math.round((ms || 0) / 60000);
   const fmt = (n) => Number(n || 0).toLocaleString('en-US');
-  const csvCell = (v) => { const x = String(v ?? ''); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
 
-  /** CSV หน้าตาเดียวกับชีต: ช่วงเวลา, บัญชี Discord, บัญชี Tiktok, <เกม> นาที, <เกม> มูลค่าของขวัญ, … */
-  function toCsv(rep) {
-    const head = ['ช่วงเวลา', 'บัญชี Discord', 'บัญชี Tiktok'];
-    for (const g of rep.games) head.push(g.name + ' นาที', g.name + ' มูลค่าของขวัญ');
-    head.push('รวม นาที', 'รวม มูลค่าของขวัญ');
-    const lines = [head];
-    for (const r of rep.rows) {
-      const line = [rep.label, r.discord, r.tiktok];
-      for (const g of rep.games) line.push(minutes(r.games[g.id]?.ms), r.games[g.id]?.coins || 0);
-      line.push(minutes(r.ms), r.coins);
-      lines.push(line);
-    }
-    return '\ufeff' + lines.map((l) => l.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  /* ลิงก์ Google Sheet — สคริปต์ในชีตบอกมาเองทุกรอบที่ดึงข้อมูล (header X-Sheet-Url) */
+  const SHEET_URL_RE = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]{20,100}\/[\w?=#&/.-]{0,120}$/;
+  let sheetUrl = null;
+  async function getSheetUrl() {
+    if (sheetUrl === null) { try { sheetUrl = String((await redis(['GET', 'mooni:play:sheeturl'])).result || ''); } catch { sheetUrl = ''; } }
+    return sheetUrl;
+  }
+  async function setSheetUrl(url) {
+    const u = String(url || '').trim();
+    if (!SHEET_URL_RE.test(u) || u === (await getSheetUrl())) return false;
+    sheetUrl = u;
+    await redis(['SET', 'mooni:play:sheeturl', u]);
+    return true;
   }
 
-  function discordMessage(rep, test) {
+  function discordMessage(rep, test, link = '') {
     const lines = rep.rows.map((r, i) => {
       const parts = rep.games.filter((g) => r.games[g.id]).map((g) => g.name + ' ' + hm(r.games[g.id].ms) + ' / ' + fmt(r.games[g.id].coins) + ' เพชร');
       return '**' + (i + 1) + '. ' + r.discord + '** ' + r.tiktok + ' — ' + parts.join(' · ');
     });
     let desc = lines.join('\n');
-    if (desc.length > 3800) desc = desc.slice(0, 3800).replace(/\n[^\n]*$/, '') + '\n… ดูทั้งหมดในไฟล์ CSV';
+    if (desc.length > 3800) desc = desc.slice(0, 3800).replace(/\n[^\n]*$/, '') + '\n… ดูทั้งหมดใน Google Sheet';
     return {
       embeds: [{
         color: 0x5865f2,
@@ -331,7 +330,10 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
           { name: '🕒 เกมที่ชั่วโมงเยอะสุด', value: rep.topMs ? rep.topMs.name + ' — ' + hm(rep.topMs.ms) : '-', inline: true },
         ],
         footer: { text: 'Mooni · มูลค่าของขวัญ = เพชรตามราคาของขวัญ · นาที = เปิดเกมระหว่างไลฟ์' },
+        ...(link ? { url: link } : {}),
       }],
+      // ปุ่มลิงก์เปิด Google Sheet (มีเมื่อสคริปต์ในชีตเคยบอกลิงก์มาแล้ว)
+      ...(link ? { components: [{ type: 1, components: [{ type: 2, style: 5, label: 'เปิด Google Sheet', emoji: { name: '📄' }, url: link }] }] } : {}),
     };
   }
 
@@ -341,7 +343,7 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     await flush().catch(() => {});
     const rep = await report(range, period);
     if (!rep) return { ok: false, error: 'ช่วงเวลาไม่ถูกต้อง' };
-    const out = await postDiscord(channelId, discordMessage(rep, test), { name: 'mooni-' + rep.period + '.csv', data: Buffer.from(toCsv(rep), 'utf8') });
+    const out = await postDiscord(channelId, discordMessage(rep, test, await getSheetUrl()));
     return out && out.ok ? { ok: true, period: rep.period, rows: rep.rows.length } : { ok: false, error: (out && out.error) || 'โพสต์ไม่สำเร็จ' };
   }
 
@@ -378,7 +380,7 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     return done;
   }
 
-  return { ingest, flush, report, sheetKeyOk, sheetData, toCsv, discordMessage, postReport, autoPost, FLUSH_MS };
+  return { ingest, flush, report, sheetKeyOk, sheetData, setSheetUrl, discordMessage, postReport, autoPost, FLUSH_MS };
 }
 
 module.exports = { createPlayStats, periodInfo, periodOf, shiftPeriod, thDay };

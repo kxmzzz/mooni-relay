@@ -12,7 +12,7 @@ function fakeSheet(rows = []) {
   const cell = (r, c) => (g[r - 1] && g[r - 1][c - 1] !== undefined ? g[r - 1][c - 1] : '');
   const put = (r, c, v) => { while (g.length < r) g.push([]); const row = g[r - 1]; while (row.length < c) row.push(''); row[c - 1] = v; };
   const sh = {
-    grid: g, merges: [],
+    grid: g, merges: [], getSheetId: () => 777,
     getLastRow: () => { for (let r = g.length; r > 0; r--) if (g[r - 1].some((v) => v !== '' && v != null)) return r; return 0; },
     getLastColumn: () => Math.max(0, ...g.map((row) => { for (let c = row.length; c > 0; c--) if (row[c - 1] !== '' && row[c - 1] != null) return c; return 0; })),
     insertRowsBefore: (r, n) => { g.splice(r - 1, 0, ...Array.from({ length: n }, () => [])); },
@@ -36,7 +36,7 @@ function load({ sheets = {}, response }) {
   const triggers = [];
   const fetched = [];
   const ctx = {
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => (sheets[n] = fakeSheet()) }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getUrl: () => 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit', getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => (sheets[n] = fakeSheet()) }) },
     UrlFetchApp: { fetch: (url, opts) => { fetched.push({ url, opts }); return { getResponseCode: () => response.code || 200, getContentText: () => JSON.stringify(response.body) }; } },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     Utilities: { formatDate: () => '5/12 01:30' },
@@ -81,6 +81,7 @@ test('fills the existing ชีต3: same game columns, updates the matching row
   api.sync();
   assert.equal(fetched[0].url, 'https://relay.test/stats/sheet');
   assert.equal(fetched[0].opts.headers['X-Sheet-Key'], 'sheet-key-1');
+  assert.equal(fetched[0].opts.headers['X-Sheet-Url'], 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=777');
   const g = sh.grid;
   assert.equal(g[0][0], 'อัปเดต 5/12 01:30');
   assert.deepEqual(g[0].slice(3, 11), ['MN-Run', '', 'UP-Laundry', '', 'UP-Flower', '', '', 'MN CANDY BLOCK']);  // เกมใหม่ต่อจากคอลัมน์โน้ต
