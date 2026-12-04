@@ -42,7 +42,12 @@ function load({ sheets = {}, response }) {
   const triggers = [];
   const fetched = [];
   const ctx = {
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getUrl: () => 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit', getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => (sheets[n] = fakeSheet()) }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({
+      getUrl: () => 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit',
+      getSheetByName: (n) => { const s = sheets[n]; if (s) s.setName = (to) => { delete sheets[n]; sheets[to] = s; }; return s || null; },
+      insertSheet: (n) => (sheets[n] = fakeSheet()),
+      setActiveSheet: (s) => { ctx.active = s; },
+    }) },
     UrlFetchApp: { fetch: (url, opts) => { fetched.push({ url, opts }); return { getResponseCode: () => response.code || 200, getContentText: () => JSON.stringify(response.body) }; } },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     Utilities: { formatDate: () => '5/12 01:30' },
@@ -54,8 +59,8 @@ function load({ sheets = {}, response }) {
   };
   vm.createContext(ctx);
   const code = SRC.replace('{{RELAY}}', 'https://relay.test').replace('{{KEY}}', 'sheet-key-1');
-  vm.runInContext(code + '\n;globalThis.__api = { setup, sync, stop };', ctx);
-  return { api: ctx.__api, sheets, triggers, fetched };
+  vm.runInContext(code + '\n;globalThis.__api = { setup, sync, stop, onOpen };', ctx);
+  return { api: ctx.__api, sheets, triggers, fetched, ctx };
 }
 
 const DATA = {
@@ -141,14 +146,20 @@ test('the old สรุป tab is no longer created', () => {
   assert.equal(sheets['สรุป'], undefined);
 });
 
-test('ชีต4: ชีต3 layout per week/month block, Thai dates, top game/streamer at the end', () => {
+test('สรุปรายสัปดาห์ / สรุปรายเดือน: ชีต3 layout per block, Thai dates, top game/streamer at the end', () => {
   const data = JSON.parse(JSON.stringify(DATA));
   data.weeks[0].fromTh = '22/11/2569'; data.weeks[0].toTh = '28/11/2569';
   data.weeks[1].fromTh = '1/12/2569'; data.weeks[1].toTh = '7/12/2569';
   data.months = [{ period: '2026-12', label: '1/12/2569 - 31/12/2569', fromTh: '1/12/2569', toTh: '31/12/2569', games: [], rows: [] }];
-  const { api, sheets } = load({ sheets: { 'ชีต3': sheet3() }, response: { body: data } });
+  const old = fakeSheet([['ของเก่า']]);
+  const { api, sheets, fetched, ctx } = load({ sheets: { 'ชีต3': sheet3(), 'ชีต4': old }, response: { body: data } });
   api.sync();
-  const sh = sheets['ชีต4'];
+  assert.equal(sheets['ชีต4'], undefined);            // ชีต4 เดิมถูกเปลี่ยนชื่อ ไม่มีแท็บซ้ำ
+  const sh = sheets['สรุปรายสัปดาห์'];
+  assert.equal(sh, old);
+  assert.match(fetched[0].opts.headers['X-Sheet-Url'], /#gid=777$/);
+  api.onOpen();
+  assert.equal(ctx.active, sh);                       // เปิดชีตแล้วขึ้นแท็บสรุปรายสัปดาห์
   const g = sh.grid.map((r) => { const x = r.slice(0, 10); while (x.length < 10) x.push(''); return x; });
   assert.equal(g[0][0], 'สรุปสัปดาห์ วันที่ 1 ธ.ค. 2569 ถึง 7 ธ.ค. 2569');   // ล่าสุดก่อน
   assert.deepEqual(g[1], ['', '', 'UP-LAUNDRY', '', 'UP-FLOWER', '', 'MN-RUN', '', 'MN CANDY BLOCK', '']);
@@ -163,11 +174,12 @@ test('ชีต4: ชีต3 layout per week/month block, Thai dates, top game/s
   assert.deepEqual(g[11].slice(0, 4), ['', '', 'UP-LAUNDRY', '']);   // คอลัมน์เกมตรงกันทุกก้อน
   assert.deepEqual(g[13], ['NongPloy', '@ploy_play', 90, 22000, 0, 0, 0, 0, 0, 0]);
   assert.ok(sh.merges.some((m) => m[0] === 2 && m[1] === 3 && m[3] === 2));   // ชื่อเกมรวม 2 ช่อง
-  const m = g.findIndex((r) => r[0] === 'สรุปเดือน ธันวาคม 2569');
-  assert.ok(m > 13);
-  assert.equal(g[m + 3][0], 'ยังไม่มีข้อมูล');
-  assert.deepEqual(g[m + 4].slice(0, 2), ['เกมที่เพชรเยอะสุด', '-']);
-  assert.deepEqual(g[m + 6].slice(0, 2), ['คนที่ทำเพชรเยอะสุด', '-']);
+  assert.ok(!g.some((r) => String(r[0]).startsWith('สรุปเดือน')));   // เดือนอยู่อีกแท็บ
+  const mg = sheets['สรุปรายเดือน'].grid;
+  assert.equal(mg[0][0], 'สรุปเดือน ธันวาคม 2569');
+  assert.equal(mg[3][0], 'ยังไม่มีข้อมูล');
+  assert.deepEqual(mg[4].slice(0, 2), ['เกมที่เพชรเยอะสุด', '-']);
+  assert.deepEqual(mg[6].slice(0, 2), ['คนที่ทำเพชรเยอะสุด', '-']);
   // รอบต่อไปข้อมูลเดิม → ไม่เขียนใหม่ (ชื่อที่ต้องใส่ ' นำหน้า ชีตจริงคืนค่าไม่มี ' จึงเลี่ยงไว้)
   data.weeks[1].rows[1].discord = 'MintyLive';
   api.sync(); const w2 = sh.writes; api.sync();

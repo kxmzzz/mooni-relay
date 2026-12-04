@@ -13,14 +13,18 @@
  *   - หนึ่งแถว = ช่วงเวลา + บัญชี Tiktok (ไม่มี Tiktok ใช้ Discord) · มีอยู่แล้วเขียนทับเฉพาะคอลัมน์ของเกม ไม่มีเพิ่มแถวใหม่ท้ายตาราง
  *   - แถวอื่น ๆ และคอลัมน์อื่นของคุณไม่ถูกแตะ
  *   - แท็บ "สรุป" (ปิดไว้ — ดู SUMMARY_SHEET): หนึ่งแถวต่อสัปดาห์/เดือน
- *   - แท็บ "ชีต4": หน้าตาแบบชีต3 แยกก้อนละสัปดาห์/เดือน (หัวก้อนบอกวันที่ถึงวันที่ / ชื่อเดือน) · ท้ายก้อนบอกเกมที่เพชรเยอะสุด เกมที่เวลานานสุด คนที่ทำเพชรเยอะสุด
+ *   - แท็บ "สรุปรายสัปดาห์" / "สรุปรายเดือน": หน้าตาแบบชีต3 แยกก้อนละสัปดาห์/เดือน (หัวก้อนบอกวันที่ถึงวันที่ / ชื่อเดือน)
+ *     ท้ายก้อนบอกเกมที่เพชรเยอะสุด เกมที่เวลานานสุด คนที่ทำเพชรเยอะสุด · เปิดชีตแล้วขึ้นแท็บ "สรุปรายสัปดาห์" ทันที
  */
 const RELAY = '{{RELAY}}';
 const KEY = '{{KEY}}';
 const WEEK_SHEET = 'ชีต3';   // แท็บรายสัปดาห์ (1–7, 8–14, 15–21, 22–28, 29–สิ้นเดือน)
 const MONTH_SHEET = '';      // อยากได้ตารางรายคนรายเดือนด้วย ใส่ชื่อแท็บ เช่น 'รายเดือน' (ไม่มีจะสร้างให้)
 const SUMMARY_SHEET = '';    // ตารางภาพรวมแถวละสัปดาห์/เดือน — ปิดไว้ (ใส่ชื่อแท็บ เช่น 'สรุป' ถ้าอยากได้)
-const PEOPLE_SHEET = 'ชีต4';  // แบบชีต3 แยกก้อนละสัปดาห์/เดือน + เกม/คนที่เด่นสุดท้ายก้อน (ใส่ '' ถ้าไม่ต้องการ)
+const PEOPLE_WEEK_SHEET = 'สรุปรายสัปดาห์';  // แบบชีต3 ก้อนละสัปดาห์ + เกม/คนที่เด่นสุดท้ายก้อน (ใส่ '' ถ้าไม่ต้องการ)
+const PEOPLE_MONTH_SHEET = 'สรุปรายเดือน';   // แบบเดียวกัน ก้อนละเดือน
+const OLD_PEOPLE_SHEET = 'ชีต4';             // แท็บเดิมของสรุปรายคน — เปลี่ยนชื่อเป็น "สรุปรายสัปดาห์" ให้เอง
+const OPEN_SHEET = PEOPLE_WEEK_SHEET;          // เปิดชีตแล้วขึ้นแท็บนี้ทันที (ลิงก์ในโพสต์ Discord ก็เปิดแท็บนี้)
 
 const HEAD = ['ช่วงเวลา', 'บัญชี Discord', 'บัญชี Tiktok'];
 const SUB = ['นาที', 'มูลค่าของขวัญ'];
@@ -47,18 +51,29 @@ function sync() {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const week = sheetOf(ss, WEEK_SHEET);
+    // แท็บสรุปรายคนเดิมชื่อ "ชีต4" → เปลี่ยนชื่อ (ไม่ต้องมีแท็บซ้ำ)
+    if (PEOPLE_WEEK_SHEET && OLD_PEOPLE_SHEET && !ss.getSheetByName(PEOPLE_WEEK_SHEET) && ss.getSheetByName(OLD_PEOPLE_SHEET)) ss.getSheetByName(OLD_PEOPLE_SHEET).setName(PEOPLE_WEEK_SHEET);
+    const peopleWeek = PEOPLE_WEEK_SHEET ? sheetOf(ss, PEOPLE_WEEK_SHEET) : null;
     // ส่งลิงก์ชีตนี้ไปด้วย — บอทแปะลิงก์นี้ในโพสต์สรุปทุกสัปดาห์/ทุกเดือนใน Discord
-    const link = ss.getUrl() + '#gid=' + week.getSheetId();
+    const link = ss.getUrl() + '#gid=' + (peopleWeek || week).getSheetId();
     const res = UrlFetchApp.fetch(RELAY + '/stats/sheet', { headers: { 'X-Sheet-Key': KEY, 'X-Sheet-Url': link }, muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw new Error('relay ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
     const data = JSON.parse(res.getContentText());
     writeReports(week, data.weeks || [], data.updatedAt);
     if (MONTH_SHEET) writeReports(sheetOf(ss, MONTH_SHEET), data.months || [], data.updatedAt);
     if (SUMMARY_SHEET) writeSummary(sheetOf(ss, SUMMARY_SHEET), data.weeks || [], data.months || []);
-    if (PEOPLE_SHEET) writePeople(sheetOf(ss, PEOPLE_SHEET), data.weeks || [], data.months || []);
+    if (peopleWeek) writePeople(peopleWeek, data.weeks || [], []);
+    if (PEOPLE_MONTH_SHEET) writePeople(sheetOf(ss, PEOPLE_MONTH_SHEET), [], data.months || []);
   } finally {
     lock.releaseLock();
   }
+}
+
+/** เปิดชีตแล้วขึ้นแท็บสรุปทันที (Google เรียกเองทุกครั้งที่เปิดชีต) */
+function onOpen() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = OPEN_SHEET && ss.getSheetByName(OPEN_SHEET);
+  if (sh) ss.setActiveSheet(sh);
 }
 
 function sheetOf(ss, name) {
@@ -199,7 +214,7 @@ function writeSummary(sh, weeks, months) {
   }
 }
 
-/* ---------- แท็บสรุปรายคน (PEOPLE_SHEET): สัปดาห์/เดือนละหนึ่งก้อน ----------
+/* ---------- แท็บสรุปรายคน (PEOPLE_WEEK_SHEET / PEOPLE_MONTH_SHEET): ก้อนละสัปดาห์/เดือน ----------
  * หัวก้อน: "สรุปสัปดาห์ วันที่ 1 ธ.ค. 2569 ถึง 7 ธ.ค. 2569" / "สรุปเดือน ธันวาคม 2569"
  * หน้าตาเหมือนชีต3: บัญชี Discord · บัญชี Tiktok · แต่ละเกม นาที / มูลค่าของขวัญ (เกมเรียงเหมือนกันทุกก้อน)
  * ท้ายก้อน: เกมที่เพชรเยอะสุด · เกมที่เวลานานที่สุด · คนที่ทำเพชรเยอะสุด
