@@ -15,6 +15,9 @@ function fakeSheet(rows = []) {
     grid: g, merges: [], getSheetId: () => 777,
     getLastRow: () => { for (let r = g.length; r > 0; r--) if (g[r - 1].some((v) => v !== '' && v != null)) return r; return 0; },
     getLastColumn: () => Math.max(0, ...g.map((row) => { for (let c = row.length; c > 0; c--) if (row[c - 1] !== '' && row[c - 1] != null) return c; return 0; })),
+    writes: 0,
+    clear: () => { g.length = 0; sh.writes++; },
+    autoResizeColumns: () => {},
     insertRowsBefore: (r, n) => { g.splice(r - 1, 0, ...Array.from({ length: n }, () => [])); },
     getRange: (r, c, nr = 1, nc = 1) => {
       const range = {
@@ -25,6 +28,8 @@ function fakeSheet(rows = []) {
         merge: () => { sh.merges.push([r, c, nr, nc]); return range; },
         setHorizontalAlignment: () => range,
         setFontWeight: () => range,
+        setFontSize: () => range,
+        setBackground: () => range,
       };
       return range;
     },
@@ -142,4 +147,36 @@ test('summary tab: one row per week/month with date range, totals and top games'
   assert.equal(g.length, 1 + 3);
   assert.deepEqual(g[2], ['สัปดาห์', '1/12/2569 - 7/12/2569', '1/12/2569', '7/12/2569', 44470, 3.98, 'UP-LAUNDRY', 21320, 'UP-FLOWER', 1.27, 3]);
   assert.deepEqual(g[3], ['เดือน', '1/12/2569 - 31/12/2569', '1/12/2569', '31/12/2569', 0, 0, '-', 0, '-', 0, 0]);
+});
+
+test('ชีต4: per-period blocks with Thai dates, each streamer top game, and top game/streamer at the end', () => {
+  const data = JSON.parse(JSON.stringify(DATA));
+  data.weeks[0].fromTh = '22/11/2569'; data.weeks[0].toTh = '28/11/2569';
+  data.weeks[1].fromTh = '1/12/2569'; data.weeks[1].toTh = '7/12/2569';
+  data.months = [{ period: '2026-12', label: '1/12/2569 - 31/12/2569', fromTh: '1/12/2569', toTh: '31/12/2569', games: [], rows: [] }];
+  const { api, sheets } = load({ sheets: { 'ชีต3': sheet3() }, response: { body: data } });
+  api.sync();
+  const sh = sheets['ชีต4'];
+  const g = sh.grid.map((r) => r.slice(0, 7));
+  assert.deepEqual(g[0][0], 'สรุปสัปดาห์ วันที่ 1 ธ.ค. 2569 ถึง 7 ธ.ค. 2569');   // ล่าสุดก่อน
+  assert.deepEqual(g[1], ['บัญชี Discord', 'บัญชี Tiktok', 'เกมที่เล่นเยอะสุด', 'เวลา', 'เพชรจากเกมนี้', 'เวลารวมทุกเกม', 'เพชรรวมทุกเกม']);
+  assert.deepEqual(g[2], ['NongPloy', '@ploy_play', 'UP-LAUNDRY', '1 ชม. 2 นาที', 15320, '1 ชม. 42 นาที', 18420]);   // เรียงตามเพชรรวม
+  assert.deepEqual(g[3], ["'=MintyLive", '@minty.th', 'UP-FLOWER', '1 ชม. 16 นาที', 17050, '1 ชม. 16 นาที', 17050]);
+  assert.deepEqual(g[4], ['Rage_B', '@thisisboyd', 'UP-LAUNDRY', '1 นาที', 6000, '2 นาที', 8500]);
+  assert.deepEqual(g[5].slice(0, 3), ['เกมที่เพชรเยอะสุด', 'UP-LAUNDRY', '21320 เพชร']);
+  assert.deepEqual(g[6].slice(0, 3), ['เกมที่เวลานานที่สุด', 'UP-FLOWER', '1 ชม. 16 นาที']);
+  assert.deepEqual(g[7].slice(0, 4), ['คนที่ทำเพชรเยอะสุด', 'NongPloy', '@ploy_play', '18420 เพชร']);
+  assert.equal(g[9][0], 'สรุปสัปดาห์ วันที่ 22 พ.ย. 2569 ถึง 28 พ.ย. 2569');
+  assert.deepEqual(g[11].slice(0, 5), ['NongPloy', '@ploy_play', 'UP-LAUNDRY', '1 ชม. 30 นาที', 22000]);
+  const m = g.findIndex((r) => r[0] === 'สรุปเดือน ธันวาคม 2569');
+  assert.ok(m > 11);
+  assert.equal(g[m + 2][0], 'ยังไม่มีข้อมูล');
+  assert.deepEqual(g[m + 3].slice(0, 2), ['เกมที่เพชรเยอะสุด', '-']);
+  assert.deepEqual(g[m + 5].slice(0, 2), ['คนที่ทำเพชรเยอะสุด', '-']);
+  // รอบต่อไปข้อมูลเดิม → ไม่เขียนใหม่ (ยกเว้นมีชื่อที่ต้องใส่ ' นำหน้า ซึ่งชีตจริงคืนค่าไม่มี ')
+  const writes = sh.writes;
+  data.weeks[1].rows[1].discord = 'MintyLive';
+  api.sync(); const w2 = sh.writes; api.sync();
+  assert.equal(sh.writes, w2);
+  assert.ok(w2 >= writes);
 });

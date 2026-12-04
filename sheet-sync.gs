@@ -13,12 +13,14 @@
  *   - หนึ่งแถว = ช่วงเวลา + บัญชี Tiktok (ไม่มี Tiktok ใช้ Discord) · มีอยู่แล้วเขียนทับเฉพาะคอลัมน์ของเกม ไม่มีเพิ่มแถวใหม่ท้ายตาราง
  *   - แถวอื่น ๆ และคอลัมน์อื่นของคุณไม่ถูกแตะ
  *   - แท็บ "สรุป": หนึ่งแถวต่อสัปดาห์/เดือน — วันที่ถึงวันที่ · เพชรรวม · ชั่วโมงรวม · เกมที่เพชรเยอะสุด · เกมที่ชั่วโมงเยอะสุด
+ *   - แท็บ "ชีต4": สรุปรายคนแต่ละสัปดาห์/เดือน — เกมที่เล่นเยอะสุด เวลา เพชร · ท้ายก้อนบอกเกมที่เพชรเยอะสุด เกมที่เวลานานสุด คนที่ทำเพชรเยอะสุด
  */
 const RELAY = '{{RELAY}}';
 const KEY = '{{KEY}}';
 const WEEK_SHEET = 'ชีต3';   // แท็บรายสัปดาห์ (1–7, 8–14, 15–21, 22–28, 29–สิ้นเดือน)
 const MONTH_SHEET = '';      // อยากได้ตารางรายคนรายเดือนด้วย ใส่ชื่อแท็บ เช่น 'รายเดือน' (ไม่มีจะสร้างให้)
 const SUMMARY_SHEET = 'สรุป'; // ภาพรวมแต่ละสัปดาห์/เดือน (ใส่ '' ถ้าไม่ต้องการ)
+const PEOPLE_SHEET = 'ชีต4';  // สรุปรายคน: เกมที่เล่นเยอะสุด เวลา เพชร + เกม/คนที่เด่นสุดของแต่ละสัปดาห์/เดือน (ใส่ '' ถ้าไม่ต้องการ)
 
 const HEAD = ['ช่วงเวลา', 'บัญชี Discord', 'บัญชี Tiktok'];
 const SUB = ['นาที', 'มูลค่าของขวัญ'];
@@ -53,6 +55,7 @@ function sync() {
     writeReports(week, data.weeks || [], data.updatedAt);
     if (MONTH_SHEET) writeReports(sheetOf(ss, MONTH_SHEET), data.months || [], data.updatedAt);
     if (SUMMARY_SHEET) writeSummary(sheetOf(ss, SUMMARY_SHEET), data.weeks || [], data.months || []);
+    if (PEOPLE_SHEET) writePeople(sheetOf(ss, PEOPLE_SHEET), data.weeks || [], data.months || []);
   } finally {
     lock.releaseLock();
   }
@@ -194,4 +197,104 @@ function writeSummary(sh, weeks, months) {
     sh.getRange(2 + rows[s], 1, e - s + 1, SUM_HEAD.length).setValues(values.slice(rows[s], rows[e] + 1));
     s = e + 1;
   }
+}
+
+/* ---------- แท็บสรุปรายคน (REPORT_SHEET): สัปดาห์/เดือนละหนึ่งก้อน ----------
+ * หัวก้อน: "สรุปสัปดาห์ วันที่ 1 ธ.ค. 2569 ถึง 7 ธ.ค. 2569" / "สรุปเดือน ธันวาคม 2569"
+ * แต่ละคน: Discord · Tiktok · เกมที่เล่นนานสุด · เวลา · เพชรจากเกมนั้น · เวลารวม · เพชรรวม
+ * ท้ายก้อน: เกมที่เพชรเยอะสุด · เกมที่เวลานานที่สุด · คนที่ทำเพชรเยอะสุด
+ * แท็บนี้สคริปต์เขียนใหม่ทั้งแท็บ (เฉพาะตอนข้อมูลเปลี่ยน) — อย่าพิมพ์อะไรเพิ่มในแท็บนี้ */
+const TH_MONTH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const TH_MON = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+const REP_HEAD = ['บัญชี Discord', 'บัญชี Tiktok', 'เกมที่เล่นเยอะสุด', 'เวลา', 'เพชรจากเกมนี้', 'เวลารวมทุกเกม', 'เพชรรวมทุกเกม'];
+
+/** "1/12/2569" → "1 ธ.ค. 2569" */
+function thDate(s) {
+  const p = String(s || '').split('/');
+  return p.length === 3 ? p[0] + ' ' + (TH_MON[Number(p[1]) - 1] || p[1]) + ' ' + p[2] : String(s || '');
+}
+
+/** ms → "2 ชม. 5 นาที" / "45 นาที" */
+function hm(ms) {
+  const m = Math.round((ms || 0) / 60000);
+  const h = Math.floor(m / 60);
+  return h ? h + ' ชม.' + (m % 60 ? ' ' + (m % 60) + ' นาที' : '') : m + ' นาที';
+}
+
+function periodTitle(kind, rep) {
+  if (kind === 'month') {
+    const p = String(rep.fromTh || '').split('/');
+    return 'สรุปเดือน ' + (TH_MONTH[Number(p[1]) - 1] || '') + ' ' + (p[2] || '');
+  }
+  return 'สรุปสัปดาห์ วันที่ ' + thDate(rep.fromTh) + ' ถึง ' + thDate(rep.toTh);
+}
+
+/** หนึ่งก้อนของหนึ่งช่วงเวลา → { lines, title: แถวหัว, head: แถวหัวตาราง, foot: [แถวท้าย] } (นับแถวจาก 0 ในก้อน) */
+function periodBlock(kind, rep) {
+  const names = {};
+  (rep.games || []).forEach(function (g) { names[g.id] = g.name; });
+  const perGame = {};
+  const people = (rep.rows || []).map(function (r) {
+    let ms = 0, coins = 0, best = null;
+    Object.keys(r.games || {}).forEach(function (id) {
+      const c = r.games[id], name = names[id] || id;
+      ms += c.ms || 0; coins += c.coins || 0;
+      const t = (perGame[name] = perGame[name] || { ms: 0, coins: 0 });
+      t.ms += c.ms || 0; t.coins += c.coins || 0;
+      if (!best || (c.ms || 0) > best.ms || ((c.ms || 0) === best.ms && (c.coins || 0) > best.coins)) best = { name: name, ms: c.ms || 0, coins: c.coins || 0 };
+    });
+    return { discord: r.discord, tiktok: r.tiktok, best: best, ms: ms, coins: coins };
+  }).sort(function (a, b) { return b.coins - a.coins || b.ms - a.ms; });
+
+  const top = function (k) {
+    let out = null;
+    Object.keys(perGame).forEach(function (n) { if (perGame[n][k] > 0 && (!out || perGame[n][k] > out[k])) out = { name: n, ms: perGame[n].ms, coins: perGame[n].coins }; });
+    return out;
+  };
+  const tc = top('coins'), tm = top('ms');
+  const star = people[0] && people[0].coins > 0 ? people[0] : null;
+
+  const lines = [[periodTitle(kind, rep)], REP_HEAD.slice()];
+  if (!people.length) lines.push(['ยังไม่มีข้อมูล']);
+  people.forEach(function (p) {
+    lines.push([text(p.discord), text(p.tiktok), p.best ? text(p.best.name) : '-', p.best ? hm(p.best.ms) : '-', p.best ? p.best.coins : 0, hm(p.ms), p.coins]);
+  });
+  const foot = lines.length;
+  lines.push(['เกมที่เพชรเยอะสุด', tc ? text(tc.name) : '-', tc ? tc.coins + ' เพชร' : '']);
+  lines.push(['เกมที่เวลานานที่สุด', tm ? text(tm.name) : '-', tm ? hm(tm.ms) : '']);
+  lines.push(['คนที่ทำเพชรเยอะสุด', star ? text(star.discord) : '-', star ? text(star.tiktok) : '', star ? star.coins + ' เพชร' : '']);
+  return { lines: lines, foot: foot };
+}
+
+/** เขียนแท็บสรุปรายคนใหม่ทั้งแท็บ: สัปดาห์ล่าสุดก่อน แล้วตามด้วยเดือน */
+function writePeople(sh, weeks, months) {
+  const W = REP_HEAD.length;
+  const all = [], titles = [], heads = [], foots = [];
+  const add = function (kind, list) {
+    list.slice().reverse().forEach(function (rep) {
+      const b = periodBlock(kind, rep);
+      const at = all.length;
+      titles.push(at); heads.push(at + 1);
+      for (let i = b.foot; i < b.lines.length; i++) foots.push(at + i);
+      b.lines.forEach(function (l) { all.push(l); });
+      all.push([]);   // เว้นบรรทัดระหว่างก้อน
+    });
+  };
+  add('week', weeks);
+  add('month', months);
+  const values = all.map(function (l) { const r = l.slice(0, W); while (r.length < W) r.push(''); return r; });
+  values.pop();   // ไม่ต้องเว้นบรรทัดหลังก้อนสุดท้าย
+  if (!values.length) return;
+
+  // ข้อมูลเหมือนเดิม → ไม่ต้องเขียน (ชีตไม่กระพริบทุกนาที)
+  if (sh.getLastRow() === values.length && sh.getLastColumn() <= W) {
+    const cur = sh.getRange(1, 1, values.length, W).getValues();
+    if (JSON.stringify(cur) === JSON.stringify(values)) return;
+  }
+  sh.clear();
+  sh.getRange(1, 1, values.length, W).setValues(values);
+  titles.forEach(function (r) { sh.getRange(r + 1, 1, 1, W).setFontWeight('bold').setFontSize(12).setBackground('#fde9c9'); });
+  heads.forEach(function (r) { sh.getRange(r + 1, 1, 1, W).setFontWeight('bold').setBackground('#eeeeee'); });
+  foots.forEach(function (r) { sh.getRange(r + 1, 1).setFontWeight('bold'); });
+  sh.autoResizeColumns(1, W);
 }
