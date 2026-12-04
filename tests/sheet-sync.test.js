@@ -127,3 +127,18 @@ test('a wrong key fails loudly instead of wiping data', () => {
   assert.throws(() => api.sync(), /relay 401/);
   assert.equal(JSON.stringify(sh.grid), before);
 });
+
+test('summary tab: one row per week/month with date range, totals and top games', () => {
+  const data = JSON.parse(JSON.stringify(DATA));
+  data.weeks[1].fromTh = '1/12/2569'; data.weeks[1].toTh = '7/12/2569';
+  data.weeks[1].summary = { coins: 44470, ms: 239 * 60000, streamers: 3, topCoins: { name: 'UP-LAUNDRY', coins: 21320, ms: 0 }, topMs: { name: 'UP-FLOWER', coins: 0, ms: 76 * 60000 } };
+  data.months = [{ label: '1/12/2569 - 31/12/2569', fromTh: '1/12/2569', toTh: '31/12/2569', games: [], rows: [], summary: { coins: 0, ms: 0, streamers: 0, topCoins: null, topMs: null } }];
+  const { api, sheets } = load({ sheets: { 'ชีต3': sheet3() }, response: { body: data } });
+  api.sync();
+  api.sync();   // รอบสองไม่เพิ่มแถว
+  const g = sheets['สรุป'].grid;
+  assert.equal(g[0][0], 'ประเภท');
+  assert.equal(g.length, 1 + 3);
+  assert.deepEqual(g[2], ['สัปดาห์', '1/12/2569 - 7/12/2569', '1/12/2569', '7/12/2569', 44470, 3.98, 'UP-LAUNDRY', 21320, 'UP-FLOWER', 1.27, 3]);
+  assert.deepEqual(g[3], ['เดือน', '1/12/2569 - 31/12/2569', '1/12/2569', '31/12/2569', 0, 0, '-', 0, '-', 0, 0]);
+});

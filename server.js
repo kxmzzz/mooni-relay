@@ -1459,6 +1459,22 @@ const playStats = createPlayStats({
   isUplimit: (uid) => botCheckGuild2(uid),
   // SHA-256 ของรหัสที่อยู่ในสคริปต์ชีต (รหัสจริงอยู่ในชีตของแอดมินเท่านั้น) · เปลี่ยนรหัสได้ด้วย env STATS_SHEET_KEY_SHA256
   sheetKeyHash: envOf('STATS_SHEET_KEY_SHA256') || '82fd7b69a4395cfc007b754bce4360a7284c67d81a3e2f9d9a851deb48b9beea',
+  // ห้องที่บอทโพสต์สรุปทุกสัปดาห์/ทุกเดือน (+ ไฟล์ CSV) · เปลี่ยนได้ด้วย env STATS_CHANNEL_ID
+  channelId: envOf('STATS_CHANNEL_ID', { digits: true }) || '1578474315031126107',
+  // ลองบอท Uplimit Media ก่อน (ห้องอยู่ในดิส Uplimit) ไม่มีสิทธิ์ค่อยลองบอท Mooni
+  postDiscord: async (channelId, payload, file) => {
+    let last = 'ยังไม่ได้ตั้งโทเคนบอท';
+    for (const token of [require('./uplimit/config').token, D.botToken].filter(Boolean)) {
+      const fd = new FormData();
+      fd.append('payload_json', JSON.stringify(payload));
+      if (file) fd.append('files[0]', new Blob([file.data], { type: 'text/csv' }), file.name);
+      const r = await fetch(dcApi(`/channels/${channelId}/messages`), { method: 'POST', headers: { Authorization: `Bot ${token}` }, body: fd });
+      if (r.ok) return { ok: true };
+      let detail = ''; try { detail = (await r.json())?.message || ''; } catch {}
+      last = `Discord ${r.status} ${detail}`.trim();
+    }
+    return { ok: false, error: last };
+  },
 });
 
 const game3dGate = createGame3dGate({
@@ -2148,6 +2164,16 @@ const server = http.createServer((req, res) => {
       .catch((e) => { console.error('[playstats] sheet:', e.message); try { send(500, { error: 'error' }); } catch {} });
     return;
   }
+  // ลองโพสต์สรุปเข้า Discord เอง (ป้าย "ทดสอบ") — ใช้รหัสเดียวกับชีต · body {range: week|month, period}
+  if (req.method === 'POST' && url.pathname === '/stats/post') {
+    const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+    if (!playStats.sheetKeyOk(req.headers['x-sheet-key'])) return send(401, { error: 'รหัสไม่ถูกต้อง' });
+    readJson(req, 4096)
+      .then((d) => playStats.postReport(d.range === 'month' ? 'month' : 'week', String(d.period || ''), { test: true }))
+      .then((out) => send(out.ok ? 200 : 502, out))
+      .catch((e) => { try { send(500, { error: e.message }); } catch {} });
+    return;
+  }
 
   // ล็อกอิน Discord / เช็คยศ
   if (req.method === 'GET' && url.pathname.startsWith('/auth/')) {
@@ -2393,6 +2419,10 @@ server.listen(PORT, () => {
   // บอท Uplimit Media รันในโปรเซสเดียวกัน (ปิดตัวเองเงียบ ๆ ถ้าไม่ได้ตั้ง UPLIMIT_TOKEN)
   // สถิติเกม: เขียนลง Upstash ทุก 5 นาที (และทันทีที่ปิดเกม)
   setInterval(() => playStats.flush().catch((e) => console.error('[playstats] flush:', e.message)), playStats.FLUSH_MS).unref?.();
+  // จบสัปดาห์/จบเดือน → บอทโพสต์สรุปเข้าห้อง Discord (เช็คทุก 10 นาที · โพสต์ช่วงละครั้ง)
+  setInterval(() => playStats.autoPost()
+    .then((d) => { for (const x of d) console.log('[playstats] โพสต์สรุป', x.tag, x.ok ? 'สำเร็จ' : x.error); })
+    .catch((e) => console.error('[playstats] autoPost:', e.message)), 10 * 60 * 1000).unref?.();
   // Render สั่งปิด (deploy ใหม่/ย้ายเครื่อง) → เขียนสถิติที่ค้างลง Upstash ก่อนออก
   process.once('SIGTERM', () => {
     playStats.flush().catch(() => {}).finally(() => process.exit(0));

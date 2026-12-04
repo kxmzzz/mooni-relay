@@ -8,7 +8,9 @@
  *
  * สัปดาห์ = ตามวันที่ของเดือน: 1–7, 8–14, 15–21, 22–28, 29–สิ้นเดือน (period เช่น 2026-12-w1) · เดือน = 2026-12
  * เก็บที่ Upstash: hash mooni:play:<YYYY-MM> field <uid>|<tiktok>|<day> → {g:{game:{n,ms,coins}}}
- *                 hash mooni:play:users uid → {name, tiktok, at}
+ *                 hash mooni:play:users uid → {name, tiktok, at} · key mooni:play:posted → [รายงานที่โพสต์แล้ว]
+ *
+ * Discord: จบสัปดาห์/จบเดือน → บอทโพสต์สรุป + ไฟล์ CSV เข้าห้อง channelId (หลัง 9 โมงเช้าวันถัดไป เวลาไทย)
  * เขียน Upstash รวบทุก 5 นาที (และทันทีที่ปิดเกม) · ไม่มี Upstash = เก็บในหน่วยความจำอย่างเดียว
  */
 const crypto = require('crypto');
@@ -17,6 +19,8 @@ const TH_OFFSET = 7 * 3600000;
 const FLUSH_MS = 5 * 60000;
 const LIVE_MS = 3 * 60000;          // ส่งมาภายในเท่านี้ = ยังออนไลน์อยู่
 const UPLIMIT_TTL = 30 * 60000;     // จำผลเช็คยศ Uplimit
+const POST_HOUR_TH = 9;             // โพสต์สรุปของช่วงที่จบแล้ว หลัง 9 โมงเช้าวันถัดไป (เวลาไทย)
+const MAX_POST_AGE_DAYS = 3;        // ช่วงที่จบไปนานกว่านี้ไม่ไล่โพสต์ย้อนหลัง
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIKTOK_RE = /^[a-z0-9._-]{1,40}$/;
@@ -42,7 +46,7 @@ function periodInfo(range, period) {
     const y = +m[1], mo = +m[2];
     if (mo < 1 || mo > 12) return null;
     const last = daysInMonth(y, mo);
-    return { range, period, month: `${y}-${pad(mo)}`, from: `${y}-${pad(mo)}-01`, to: `${y}-${pad(mo)}-${pad(last)}`, label: `1/${mo}/${y + 543} - ${last}/${mo}/${y + 543}` };
+    return { range, period, month: `${y}-${pad(mo)}`, from: `${y}-${pad(mo)}-01`, to: `${y}-${pad(mo)}-${pad(last)}`, label: `1/${mo}/${y + 543} - ${last}/${mo}/${y + 543}`, fromTh: `1/${mo}/${y + 543}`, toTh: `${last}/${mo}/${y + 543}` };
   }
   const m = /^(\d{4})-(\d{2})-w([1-5])$/.exec(period || '');
   if (!m) return null;
@@ -52,7 +56,7 @@ function periodInfo(range, period) {
   const a = (w - 1) * 7 + 1;
   const b = w === 5 ? last : w * 7;
   if (a > last) return null;
-  return { range: 'week', period, month: `${y}-${pad(mo)}`, from: `${y}-${pad(mo)}-${pad(a)}`, to: `${y}-${pad(mo)}-${pad(b)}`, label: `${a}/${mo}/${y + 543} - ${b}/${mo}/${y + 543}` };
+  return { range: 'week', period, month: `${y}-${pad(mo)}`, from: `${y}-${pad(mo)}-${pad(a)}`, to: `${y}-${pad(mo)}-${pad(b)}`, label: `${a}/${mo}/${y + 543} - ${b}/${mo}/${y + 543}`, fromTh: `${a}/${mo}/${y + 543}`, toTh: `${b}/${mo}/${y + 543}` };
 }
 
 /** period ที่มีวันนั้นอยู่ */
@@ -80,7 +84,22 @@ function shiftPeriod(range, period, dir) {
   return `${ny}-${pad(nm)}-w${dir < 0 ? (daysInMonth(ny, nm) > 28 ? 5 : 4) : 1}`;
 }
 
-function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHash = '', now = Date.now, log = console } = {}) {
+/** ยอดรวมต่อเกม + เกมที่เพชรเยอะสุด / เปิดนานสุด (null = ไม่มีข้อมูล) */
+function tops(games, rows) {
+  const per = games.map((g) => ({ name: g.name, ms: 0, coins: 0 }));
+  for (const r of rows) games.forEach((g, i) => { per[i].ms += r.games[g.id]?.ms || 0; per[i].coins += r.games[g.id]?.coins || 0; });
+  const best = (k) => per.filter((x) => x[k] > 0).sort((a, b) => b[k] - a[k])[0] || null;
+  return { perGame: per, topCoins: best('coins'), topMs: best('ms') };
+}
+
+/** ms → "2 ชม. 5 นาที" / "45 นาที" */
+function hm(ms) {
+  const m = Math.round((ms || 0) / 60000);
+  const h = Math.floor(m / 60);
+  return h ? `${h} ชม.${m % 60 ? ` ${m % 60} นาที` : ''}` : `${m} นาที`;
+}
+
+function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHash = '', channelId = '', postDiscord = null, now = Date.now, log = console } = {}) {
   const months = new Map();      // 'YYYY-MM' → { at, map: Map(field → rec) }
   const dirty = new Map();       // 'YYYY-MM' → Map(field → rec) รอเขียน Upstash
   const users = new Map();       // uid → { name, tiktok, at, live, active }
@@ -234,10 +253,11 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     const list = [...rows.values()].sort((a, b) => b.coins - a.coins || b.ms - a.ms);
     for (const r of list) r.playing = live.some((l) => l.uid === r.uid);
     return {
-      range: p.range, period: p.period, label: p.label, from: p.from, to: p.to,
+      range: p.range, period: p.period, label: p.label, from: p.from, to: p.to, fromTh: p.fromTh, toTh: p.toTh,
       prev: shiftPeriod(p.range, p.period, -1), next: shiftPeriod(p.range, p.period, 1),
       current: periodOf(p.range, thDay(t)), games, rows: list, live,
       totals: { ms: list.reduce((s, r) => s + r.ms, 0), coins: list.reduce((s, r) => s + r.coins, 0), streamers: new Set(list.map((r) => r.uid)).size },
+      ...tops(games, list),
       updatedAt: t,
     };
   }
@@ -256,7 +276,8 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
   async function sheetData() {
     const today = thDay(now());
     const slim = (r) => ({
-      period: r.period, label: r.label, games: r.games,
+      period: r.period, label: r.label, fromTh: r.fromTh, toTh: r.toTh, games: r.games,
+      summary: { coins: r.totals.coins, ms: r.totals.ms, streamers: r.totals.streamers, topCoins: r.topCoins, topMs: r.topMs },
       rows: r.rows.map((x) => ({ discord: x.discord, tiktok: x.tiktok, games: x.games })),
     });
     const lastN = async (range, n) => {
@@ -269,7 +290,95 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     return { updatedAt: now(), weeks: await lastN('week', 4), months: await lastN('month', 2) };
   }
 
-  return { ingest, flush, report, sheetKeyOk, sheetData, FLUSH_MS };
+  /* ---------- Discord: สรุปทุกสัปดาห์ / ทุกเดือน ---------- */
+
+  const minutes = (ms) => Math.round((ms || 0) / 60000);
+  const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+  const csvCell = (v) => { const x = String(v ?? ''); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+
+  /** CSV หน้าตาเดียวกับชีต: ช่วงเวลา, บัญชี Discord, บัญชี Tiktok, <เกม> นาที, <เกม> มูลค่าของขวัญ, … */
+  function toCsv(rep) {
+    const head = ['ช่วงเวลา', 'บัญชี Discord', 'บัญชี Tiktok'];
+    for (const g of rep.games) head.push(g.name + ' นาที', g.name + ' มูลค่าของขวัญ');
+    head.push('รวม นาที', 'รวม มูลค่าของขวัญ');
+    const lines = [head];
+    for (const r of rep.rows) {
+      const line = [rep.label, r.discord, r.tiktok];
+      for (const g of rep.games) line.push(minutes(r.games[g.id]?.ms), r.games[g.id]?.coins || 0);
+      line.push(minutes(r.ms), r.coins);
+      lines.push(line);
+    }
+    return '\ufeff' + lines.map((l) => l.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  }
+
+  function discordMessage(rep, test) {
+    const lines = rep.rows.map((r, i) => {
+      const parts = rep.games.filter((g) => r.games[g.id]).map((g) => g.name + ' ' + hm(r.games[g.id].ms) + ' / ' + fmt(r.games[g.id].coins) + ' เพชร');
+      return '**' + (i + 1) + '. ' + r.discord + '** ' + r.tiktok + ' — ' + parts.join(' · ');
+    });
+    let desc = lines.join('\n');
+    if (desc.length > 3800) desc = desc.slice(0, 3800).replace(/\n[^\n]*$/, '') + '\n… ดูทั้งหมดในไฟล์ CSV';
+    return {
+      embeds: [{
+        color: 0x5865f2,
+        title: (test ? '🧪 (ทดสอบ) ' : '📊 ') + 'สรุป' + (rep.range === 'month' ? 'รายเดือน' : 'รายสัปดาห์') + ' · วันที่ ' + rep.fromTh + ' ถึง ' + rep.toTh,
+        description: desc || 'ช่วงนี้ยังไม่มีสตรีมเมอร์ยศ Uplimit เปิดเกมระหว่างไลฟ์',
+        fields: [
+          { name: '💎 เพชรรวม', value: fmt(rep.totals.coins), inline: true },
+          { name: '⏱️ ชั่วโมงรวม', value: hm(rep.totals.ms), inline: true },
+          { name: '👥 สตรีมเมอร์', value: String(rep.totals.streamers), inline: true },
+          { name: '🏆 เกมที่เพชรเยอะสุด', value: rep.topCoins ? rep.topCoins.name + ' — ' + fmt(rep.topCoins.coins) + ' เพชร' : '-', inline: true },
+          { name: '🕒 เกมที่ชั่วโมงเยอะสุด', value: rep.topMs ? rep.topMs.name + ' — ' + hm(rep.topMs.ms) : '-', inline: true },
+        ],
+        footer: { text: 'Mooni · มูลค่าของขวัญ = เพชรตามราคาของขวัญ · นาที = เปิดเกมระหว่างไลฟ์' },
+      }],
+    };
+  }
+
+  /** โพสต์รายงานของช่วงนั้นเข้า Discord (test = ป้าย "ทดสอบ" — ใช้ตอนลองส่งเอง) */
+  async function postReport(range, period, { test = false } = {}) {
+    if (!channelId || !postDiscord) return { ok: false, error: 'ยังไม่ได้ตั้งห้อง Discord / บอท' };
+    await flush().catch(() => {});
+    const rep = await report(range, period);
+    if (!rep) return { ok: false, error: 'ช่วงเวลาไม่ถูกต้อง' };
+    const out = await postDiscord(channelId, discordMessage(rep, test), { name: 'mooni-' + rep.period + '.csv', data: Buffer.from(toCsv(rep), 'utf8') });
+    return out && out.ok ? { ok: true, period: rep.period, rows: rep.rows.length } : { ok: false, error: (out && out.error) || 'โพสต์ไม่สำเร็จ' };
+  }
+
+  let posted = null;
+  async function postedList() {
+    if (posted) return posted;
+    try { posted = JSON.parse((await redis(['GET', 'mooni:play:posted'])).result || '[]'); } catch { posted = []; }
+    if (!Array.isArray(posted)) posted = [];
+    return posted;
+  }
+
+  /** เรียกทุก ~10 นาที: สัปดาห์/เดือนที่จบเมื่อวาน → โพสต์ครั้งเดียว (หลัง 9 โมงเช้าเวลาไทย) */
+  async function autoPost() {
+    if (!channelId || !postDiscord) return [];
+    const t = now();
+    if (new Date(t + TH_OFFSET).getUTCHours() < POST_HOUR_TH) return [];
+    const yesterday = thDay(t - 86400000);
+    const list = await postedList();
+    const done = [];
+    for (const range of ['week', 'month']) {
+      const period = periodOf(range, yesterday);
+      const p = periodInfo(range, period);
+      // ต้องจบแล้ว (วันสุดท้าย <= เมื่อวาน) และไม่เก่าเกิน — deploy ครั้งแรกไม่ไล่โพสต์ย้อนหลัง
+      if (!p || p.to > yesterday || p.to < thDay(t - MAX_POST_AGE_DAYS * 86400000)) continue;
+      const tag = range + ':' + period;
+      if (list.includes(tag)) continue;
+      const out = await postReport(range, period);
+      if (out.ok) {
+        posted = [...list, tag].slice(-60);
+        await redis(['SET', 'mooni:play:posted', JSON.stringify(posted)]);
+      }
+      done.push({ tag, ...out });
+    }
+    return done;
+  }
+
+  return { ingest, flush, report, sheetKeyOk, sheetData, toCsv, discordMessage, postReport, autoPost, FLUSH_MS };
 }
 
 module.exports = { createPlayStats, periodInfo, periodOf, shiftPeriod, thDay };

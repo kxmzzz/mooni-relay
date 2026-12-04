@@ -12,11 +12,13 @@
  *   - ชื่อเกมที่มีอยู่แล้วใช้คอลัมน์เดิม (ไม่สนตัวพิมพ์เล็กใหญ่) · เกมใหม่ต่อท้ายให้เอง
  *   - หนึ่งแถว = ช่วงเวลา + บัญชี Tiktok (ไม่มี Tiktok ใช้ Discord) · มีอยู่แล้วเขียนทับเฉพาะคอลัมน์ของเกม ไม่มีเพิ่มแถวใหม่ท้ายตาราง
  *   - แถวอื่น ๆ และคอลัมน์อื่นของคุณไม่ถูกแตะ
+ *   - แท็บ "สรุป": หนึ่งแถวต่อสัปดาห์/เดือน — วันที่ถึงวันที่ · เพชรรวม · ชั่วโมงรวม · เกมที่เพชรเยอะสุด · เกมที่ชั่วโมงเยอะสุด
  */
 const RELAY = '{{RELAY}}';
 const KEY = '{{KEY}}';
 const WEEK_SHEET = 'ชีต3';   // แท็บรายสัปดาห์ (1–7, 8–14, 15–21, 22–28, 29–สิ้นเดือน)
-const MONTH_SHEET = '';      // อยากได้สรุปรายเดือนด้วย ใส่ชื่อแท็บ เช่น 'รายเดือน' (ไม่มีจะสร้างให้)
+const MONTH_SHEET = '';      // อยากได้ตารางรายคนรายเดือนด้วย ใส่ชื่อแท็บ เช่น 'รายเดือน' (ไม่มีจะสร้างให้)
+const SUMMARY_SHEET = 'สรุป'; // ภาพรวมแต่ละสัปดาห์/เดือน (ใส่ '' ถ้าไม่ต้องการ)
 
 const HEAD = ['ช่วงเวลา', 'บัญชี Discord', 'บัญชี Tiktok'];
 const SUB = ['นาที', 'มูลค่าของขวัญ'];
@@ -47,6 +49,7 @@ function sync() {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     writeReports(sheetOf(ss, WEEK_SHEET), data.weeks || [], data.updatedAt);
     if (MONTH_SHEET) writeReports(sheetOf(ss, MONTH_SHEET), data.months || [], data.updatedAt);
+    if (SUMMARY_SHEET) writeSummary(sheetOf(ss, SUMMARY_SHEET), data.weeks || [], data.months || []);
   } finally {
     lock.releaseLock();
   }
@@ -155,5 +158,37 @@ function writeReports(sh, reports, updatedAt) {
   const cur = String(a1.getValue());
   if (hdr.row > 1 && (!cur || cur.indexOf('อัปเดต') === 0)) {
     a1.setValue('อัปเดต ' + Utilities.formatDate(new Date(updatedAt || Date.now()), 'Asia/Bangkok', 'd/M HH:mm'));
+  }
+}
+
+const SUM_HEAD = ['ประเภท', 'ช่วงเวลา', 'ตั้งแต่วันที่', 'ถึงวันที่', 'เพชรรวม', 'ชั่วโมงรวม', 'เกมที่เพชรเยอะสุด', 'เพชร', 'เกมที่ชั่วโมงเยอะสุด', 'ชั่วโมง', 'สตรีมเมอร์'];
+const hours = function (ms) { return Math.round((ms || 0) / 36000) / 100; };   // ชั่วโมง ทศนิยม 2 ตำแหน่ง
+
+/** แท็บสรุป: หนึ่งแถวต่อสัปดาห์/เดือน (มีแล้วเขียนทับ ไม่มีเพิ่มท้าย) */
+function writeSummary(sh, weeks, months) {
+  if (sh.getLastRow() === 0) sh.getRange(1, 1, 1, SUM_HEAD.length).setValues([SUM_HEAD]).setFontWeight('bold');
+  const last = sh.getLastRow();
+  const values = last >= 2 ? sh.getRange(2, 1, last - 1, SUM_HEAD.length).getValues() : [];
+  const index = {};
+  values.forEach(function (v, i) { if (String(v[1]).trim()) index[String(v[0]).trim() + '|' + String(v[1]).trim()] = i; });
+  const touched = {};
+  [['สัปดาห์', weeks], ['เดือน', months]].forEach(function (pair) {
+    pair[1].forEach(function (rep) {
+      const s = rep.summary || {};
+      const line = [pair[0], rep.label, rep.fromTh || '', rep.toTh || '', s.coins || 0, hours(s.ms),
+        s.topCoins ? s.topCoins.name : '-', s.topCoins ? s.topCoins.coins : 0,
+        s.topMs ? s.topMs.name : '-', s.topMs ? hours(s.topMs.ms) : 0, s.streamers || 0];
+      const k = pair[0] + '|' + rep.label;
+      let i = index[k];
+      if (i === undefined) { i = values.length; index[k] = i; values.push(line); } else values[i] = line;
+      touched[i] = true;
+    });
+  });
+  const rows = Object.keys(touched).map(Number).sort(function (a, b) { return a - b; });
+  for (let s = 0; s < rows.length;) {
+    let e = s;
+    while (e + 1 < rows.length && rows[e + 1] === rows[e] + 1) e++;
+    sh.getRange(2 + rows[s], 1, e - s + 1, SUM_HEAD.length).setValues(values.slice(rows[s], rows[e] + 1));
+    s = e + 1;
   }
 }
