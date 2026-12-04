@@ -153,12 +153,15 @@ test('posts the finished week and month once, after 9am the next day', async () 
   const done = await ps.autoPost();
   assert.deepEqual(done.map((d) => d.tag), ['week:2026-12-w1']);
   assert.equal(posts[0].c, '1578474315031126107');
-  assert.match(posts[0].payload.embeds[0].title, /^📊 สรุปรายสัปดาห์ · วันที่ 1\/12\/2569 ถึง 7\/12\/2569$/);
+  assert.equal(posts[0].payload.embeds[0].title, '📊 ครบสัปดาห์ที่ 1 ของเดือนธันวาคม 2569 แล้ว มาดูผลลัพธ์กัน!');
+  assert.match(posts[0].payload.embeds[0].description, /^📅 วันที่ 1 ธ\.ค\. 2569 ถึง 7 ธ\.ค\. 2569\n/);
   assert.match(posts[0].payload.embeds[0].description, /Rage_B\*\* @thisisboyd — UP-LAUNDRY 5 นาที \/ 6,000 เพชร · MN-RUN 3 นาที \/ 2,500 เพชร/);
   assert.deepEqual(await ps.autoPost(), []);   // ไม่โพสต์ซ้ำ
   now = Date.UTC(2027, 0, 1, 3, 0);        // 1 ม.ค. 10:00 ไทย → จบสัปดาห์ 29–31 ธ.ค. + จบเดือน ธ.ค.
   assert.deepEqual((await ps.autoPost()).map((d) => d.tag), ['week:2026-12-w5', 'month:2026-12']);
-  assert.match(posts[2].payload.embeds[0].title, /สรุปรายเดือน · วันที่ 1\/12\/2569 ถึง 31\/12\/2569/);
+  assert.equal(posts[1].payload.embeds[0].title, '📊 ครบสัปดาห์ที่ 5 ของเดือนธันวาคม 2569 แล้ว มาดูผลลัพธ์กัน!');
+  assert.equal(posts[2].payload.embeds[0].title, '📊 ครบเดือนธันวาคม 2569 แล้ว มาดูผลลัพธ์กัน!');
+  assert.match(posts[2].payload.embeds[0].description, /วันที่ 1 ธ\.ค\. 2569 ถึง 31 ธ\.ค\. 2569/);
   const test = await ps.postReport('week', '2026-12-w1', { test: true });
   assert.equal(test.ok, true);
   assert.match(posts[3].payload.embeds[0].title, /ทดสอบ/);
@@ -173,11 +176,12 @@ test('post shows the date range, total diamonds and the top games by diamonds an
   assert.equal(rep.topMs.name, 'UP-LAUNDRY');
   await ps.postReport('week', '2026-12-w1');
   const e = posts[0].embeds[0];
-  assert.match(e.title, /วันที่ 1\/12\/2569 ถึง 7\/12\/2569/);
+  assert.match(e.description, /วันที่ 1 ธ\.ค\. 2569 ถึง 7 ธ\.ค\. 2569/);
   const f = Object.fromEntries(e.fields.map((x) => [x.name, x.value]));
   assert.equal(f['💎 เพชรรวม'], '8,500');
   assert.equal(f['🏆 เกมที่เพชรเยอะสุด'], 'UP-LAUNDRY — 6,000 เพชร');
   assert.equal(f['🕒 เกมที่ชั่วโมงเยอะสุด'], 'UP-LAUNDRY — 5 นาที');
+  assert.equal(f['👑 คนที่ทำเพชรเยอะสุด'], 'Rage_B @thisisboyd — 8,500 เพชร');
   const d = await ps.sheetData();
   assert.equal(d.weeks[3].summary.topCoins.name, 'UP-LAUNDRY');
   assert.equal(d.weeks[3].toTh, '7/12/2569');

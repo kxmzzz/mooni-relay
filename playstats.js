@@ -310,7 +310,20 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     return true;
   }
 
+  const TH_MONTH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+  const TH_MON = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  /** "1/12/2569" → "1 ธ.ค. 2569" */
+  const thDate = (s) => { const p = String(s || '').split('/'); return p.length === 3 ? p[0] + ' ' + (TH_MON[+p[1] - 1] || p[1]) + ' ' + p[2] : String(s || ''); };
+  /** "ครบสัปดาห์ที่ 1 ของเดือนธันวาคม 2569 แล้ว มาดูผลลัพธ์กัน!" / "ครบเดือนธันวาคม 2569 แล้ว มาดูผลลัพธ์กัน!" */
+  function headline(rep) {
+    const p = String(rep.fromTh || '').split('/');
+    const month = 'เดือน' + (TH_MONTH[+p[1] - 1] || '') + ' ' + (p[2] || '');
+    const w = /-w(\d)$/.exec(rep.period || '');
+    return 'ครบ' + (rep.range === 'month' || !w ? month : 'สัปดาห์ที่ ' + w[1] + ' ของ' + month) + ' แล้ว มาดูผลลัพธ์กัน!';
+  }
+
   function discordMessage(rep, test, link = '') {
+    const star = rep.rows[0] && rep.rows[0].coins > 0 ? rep.rows[0] : null;   // rows เรียงตามเพชรรวมแล้ว
     const lines = rep.rows.map((r, i) => {
       const parts = rep.games.filter((g) => r.games[g.id]).map((g) => g.name + ' ' + hm(r.games[g.id].ms) + ' / ' + fmt(r.games[g.id].coins) + ' เพชร');
       return '**' + (i + 1) + '. ' + r.discord + '** ' + r.tiktok + ' — ' + parts.join(' · ');
@@ -320,14 +333,15 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     return {
       embeds: [{
         color: 0x5865f2,
-        title: (test ? '🧪 (ทดสอบ) ' : '📊 ') + 'สรุป' + (rep.range === 'month' ? 'รายเดือน' : 'รายสัปดาห์') + ' · วันที่ ' + rep.fromTh + ' ถึง ' + rep.toTh,
-        description: desc || 'ช่วงนี้ยังไม่มีสตรีมเมอร์ยศ Uplimit เปิดเกมระหว่างไลฟ์',
+        title: (test ? '🧪 (ทดสอบ) ' : '📊 ') + headline(rep),
+        description: '📅 วันที่ ' + thDate(rep.fromTh) + ' ถึง ' + thDate(rep.toTh) + '\n\n' + (desc || 'ช่วงนี้ยังไม่มีสตรีมเมอร์ยศ Uplimit เปิดเกมระหว่างไลฟ์'),
         fields: [
           { name: '💎 เพชรรวม', value: fmt(rep.totals.coins), inline: true },
           { name: '⏱️ ชั่วโมงรวม', value: hm(rep.totals.ms), inline: true },
           { name: '👥 สตรีมเมอร์', value: String(rep.totals.streamers), inline: true },
           { name: '🏆 เกมที่เพชรเยอะสุด', value: rep.topCoins ? rep.topCoins.name + ' — ' + fmt(rep.topCoins.coins) + ' เพชร' : '-', inline: true },
           { name: '🕒 เกมที่ชั่วโมงเยอะสุด', value: rep.topMs ? rep.topMs.name + ' — ' + hm(rep.topMs.ms) : '-', inline: true },
+          { name: '👑 คนที่ทำเพชรเยอะสุด', value: star ? star.discord + (star.tiktok ? ' ' + star.tiktok : '') + ' — ' + fmt(star.coins) + ' เพชร' : '-', inline: true },
         ],
         footer: { text: 'Mooni · มูลค่าของขวัญ = เพชรตามราคาของขวัญ · นาที = เปิดเกมระหว่างไลฟ์' },
         ...(link ? { url: link } : {}),
