@@ -1,0 +1,275 @@
+/**
+ * สถิติเล่นเกมของสตรีมเมอร์ในสังกัด (ยศ Uplimit) — แอป Mooni ส่งมา → Google Sheet ของแอดมินดึงไปทุก 1 นาที
+ *
+ *   POST /stats/play    แอปส่ง {uid, token, name, tiktok, live, active:[{id,n}], days:{YYYY-MM-DD:{tiktok:{game:{n,ms,coins}}}}}
+ *                       ค่าในวัน = "ยอดสะสมของวันนั้น" (ส่งซ้ำได้ ทับของเดิม ไม่บวกซ้ำ)
+ *   GET  /stats/sheet   Apps Script ในชีต (sheet-sync.gs) ดึง 4 สัปดาห์ล่าสุด + 2 เดือนล่าสุด · header X-Sheet-Key
+ *                       รหัสตรวจกับ SHA-256 ที่ฝังไว้ (repo เปิดสาธารณะได้ ไม่มีรหัสจริงในโค้ด)
+ *
+ * สัปดาห์ = ตามวันที่ของเดือน: 1–7, 8–14, 15–21, 22–28, 29–สิ้นเดือน (period เช่น 2026-12-w1) · เดือน = 2026-12
+ * เก็บที่ Upstash: hash mooni:play:<YYYY-MM> field <uid>|<tiktok>|<day> → {g:{game:{n,ms,coins}}}
+ *                 hash mooni:play:users uid → {name, tiktok, at}
+ * เขียน Upstash รวบทุก 5 นาที (และทันทีที่ปิดเกม) · ไม่มี Upstash = เก็บในหน่วยความจำอย่างเดียว
+ */
+const crypto = require('crypto');
+
+const TH_OFFSET = 7 * 3600000;
+const FLUSH_MS = 5 * 60000;
+const LIVE_MS = 3 * 60000;          // ส่งมาภายในเท่านี้ = ยังออนไลน์อยู่
+const UPLIMIT_TTL = 30 * 60000;     // จำผลเช็คยศ Uplimit
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIKTOK_RE = /^[a-z0-9._-]{1,40}$/;
+const GAME_RE = /^[a-z0-9:_-]{1,40}$/;
+const UID_RE = /^\d{5,25}$/;
+
+const clip = (s, n = 40) => String(s ?? '').replace(/[\u0000-\u001f|]/g, '').trim().slice(0, n);
+const num = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+const pad = (n) => String(n).padStart(2, '0');
+
+/** วันที่ตามเวลาไทย (YYYY-MM-DD) */
+function thDay(ts) {
+  const d = new Date(ts + TH_OFFSET);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();   // m = 1..12
+
+/** ช่วงวันของ period → { range, period, from, to, label } */
+function periodInfo(range, period) {
+  if (range === 'month') {
+    const m = /^(\d{4})-(\d{2})$/.exec(period || '');
+    if (!m) return null;
+    const y = +m[1], mo = +m[2];
+    if (mo < 1 || mo > 12) return null;
+    const last = daysInMonth(y, mo);
+    return { range, period, month: `${y}-${pad(mo)}`, from: `${y}-${pad(mo)}-01`, to: `${y}-${pad(mo)}-${pad(last)}`, label: `1/${mo}/${y + 543} - ${last}/${mo}/${y + 543}` };
+  }
+  const m = /^(\d{4})-(\d{2})-w([1-5])$/.exec(period || '');
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], w = +m[3];
+  if (mo < 1 || mo > 12) return null;
+  const last = daysInMonth(y, mo);
+  const a = (w - 1) * 7 + 1;
+  const b = w === 5 ? last : w * 7;
+  if (a > last) return null;
+  return { range: 'week', period, month: `${y}-${pad(mo)}`, from: `${y}-${pad(mo)}-${pad(a)}`, to: `${y}-${pad(mo)}-${pad(b)}`, label: `${a}/${mo}/${y + 543} - ${b}/${mo}/${y + 543}` };
+}
+
+/** period ที่มีวันนั้นอยู่ */
+function periodOf(range, day) {
+  const [y, mo, d] = day.split('-').map(Number);
+  if (range === 'month') return `${y}-${pad(mo)}`;
+  return `${y}-${pad(mo)}-w${Math.min(5, Math.floor((d - 1) / 7) + 1)}`;
+}
+
+/** period ก่อนหน้า / ถัดไป */
+function shiftPeriod(range, period, dir) {
+  const p = periodInfo(range, period);
+  if (!p) return '';
+  const [y, mo] = p.month.split('-').map(Number);
+  if (range === 'month') {
+    const t = new Date(Date.UTC(y, mo - 1 + dir, 1));
+    return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}`;
+  }
+  const w = +period.slice(-1);
+  const lastW = daysInMonth(y, mo) > 28 ? 5 : 4;
+  if (dir < 0 && w > 1) return `${p.month}-w${w - 1}`;
+  if (dir > 0 && w < lastW) return `${p.month}-w${w + 1}`;
+  const t = new Date(Date.UTC(y, mo - 1 + dir, 1));
+  const ny = t.getUTCFullYear(), nm = t.getUTCMonth() + 1;
+  return `${ny}-${pad(nm)}-w${dir < 0 ? (daysInMonth(ny, nm) > 28 ? 5 : 4) : 1}`;
+}
+
+function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHash = '', now = Date.now, log = console } = {}) {
+  const months = new Map();      // 'YYYY-MM' → { at, map: Map(field → rec) }
+  const dirty = new Map();       // 'YYYY-MM' → Map(field → rec) รอเขียน Upstash
+  const users = new Map();       // uid → { name, tiktok, at, live, active }
+  const uplimitCache = new Map();
+  let usersLoaded = false;
+
+  const hasStore = () => typeof upstash === 'function';
+  async function redis(cmd) {
+    if (!hasStore()) return { result: null };
+    const r = await upstash(cmd);
+    if (r && r.error) throw new Error('upstash: ' + r.error);
+    return r || {};
+  }
+  const pairs = (arr) => {
+    const out = new Map();
+    for (let i = 0; arr && i < arr.length; i += 2) { try { out.set(arr[i], JSON.parse(arr[i + 1])); } catch { /* ข้าม */ } }
+    return out;
+  };
+
+  async function monthMap(month) {
+    let m = months.get(month);
+    if (!m || (hasStore() && now() - m.at > 60000)) {
+      const stored = hasStore() ? pairs((await redis(['HGETALL', `mooni:play:${month}`])).result) : (m?.map || new Map());
+      for (const [f, rec] of dirty.get(month) || []) stored.set(f, rec);   // ของที่ยังไม่ได้เขียนชนะ
+      m = { at: now(), map: stored };
+      months.set(month, m);
+    }
+    return m.map;
+  }
+
+  async function loadUsers() {
+    if (usersLoaded || !hasStore()) return;
+    for (const [uid, u] of pairs((await redis(['HGETALL', 'mooni:play:users'])).result)) {
+      if (!users.has(uid)) users.set(uid, { name: u.name || '', tiktok: u.tiktok || '', at: u.at || 0, live: false, active: [] });
+    }
+    usersLoaded = true;
+  }
+
+  async function uplimitOk(uid) {
+    const hit = uplimitCache.get(uid);
+    if (hit && now() - hit.at < UPLIMIT_TTL) return hit.ok;
+    const ok = !!(await isUplimit(uid));
+    // ไม่ผ่านจำแค่ 2 นาที (เผื่อ Discord สะดุด) — ผ่านแล้วจำ 30 นาที
+    uplimitCache.set(uid, { ok, at: ok ? now() : now() - UPLIMIT_TTL + 120000 });
+    return ok;
+  }
+
+  /* ---------- รับข้อมูลจากแอป ---------- */
+
+  async function ingest(body) {
+    const b = body || {};
+    const uid = String(b.uid || '');
+    if (!UID_RE.test(uid)) return { code: 400, body: { error: 'bad uid' } };
+    const s = verifySession(b.token);
+    if (!s || String(s.uid) !== uid) return { code: 401, body: { error: 'session' } };
+    if (!(await uplimitOk(uid))) return { code: 403, body: { error: 'not_uplimit' } };
+
+    const tiktokNow = TIKTOK_RE.test(String(b.tiktok || '')) ? b.tiktok : '';
+    const active = (Array.isArray(b.active) ? b.active : []).slice(0, 5)
+      .filter((g) => GAME_RE.test(String(g?.id || ''))).map((g) => ({ id: g.id, n: clip(g.n) || g.id }));
+    const prev = users.get(uid);
+    const u = { name: clip(b.name) || prev?.name || uid, tiktok: tiktokNow || prev?.tiktok || '', at: now(), live: !!b.live, active };
+    users.set(uid, u);
+
+    const today = thDay(now());
+    let n = 0;
+    const days = b.days && typeof b.days === 'object' ? Object.entries(b.days).slice(0, 40) : [];
+    for (const [day, byTiktok] of days) {
+      if (!DAY_RE.test(day) || day > today || !byTiktok || typeof byTiktok !== 'object') continue;
+      const month = day.slice(0, 7);
+      for (const [tk, games] of Object.entries(byTiktok).slice(0, 5)) {
+        if (!(TIKTOK_RE.test(tk) || tk === '-') || !games || typeof games !== 'object') continue;
+        const g = {};
+        for (const [id, c] of Object.entries(games).slice(0, 30)) {
+          if (!GAME_RE.test(id) || !c) continue;
+          g[id] = { n: clip(c.n) || id, ms: num(c.ms, 86400000), coins: num(c.coins, 1e10) };
+        }
+        if (!Object.keys(g).length) continue;
+        const field = `${uid}|${tk}|${day}`;
+        const rec = { g };
+        if (!dirty.has(month)) dirty.set(month, new Map());
+        dirty.get(month).set(field, rec);
+        const m = months.get(month);
+        if (m) m.map.set(field, rec);
+        n++;
+      }
+    }
+    if (!dirty.has('users')) dirty.set('users', new Map());
+    dirty.get('users').set(uid, { name: u.name, tiktok: u.tiktok, at: u.at });
+    // ปิดเกม/ไม่มีเกมเปิด = จบรอบ → เขียนลงที่เก็บเลย ไม่ต้องรอรอบ 5 นาที
+    if (!active.length && n) flush().catch((e) => log.error?.('[playstats] flush:', e.message));
+    return { code: 200, body: { ok: true, saved: n } };
+  }
+
+  async function flush() {
+    if (!hasStore()) {
+      // ไม่มี Upstash: หน่วยความจำคือที่เก็บจริง — ย้ายของรอเขียนเข้าตารางเดือน (ห้ามทิ้ง)
+      for (const [key, map] of dirty) {
+        if (key === 'users') continue;
+        if (!months.has(key)) months.set(key, { at: now(), map: new Map() });
+        for (const [f, v] of map) months.get(key).map.set(f, v);
+      }
+      dirty.clear();
+      return;
+    }
+    for (const [key, map] of [...dirty]) {
+      if (!map.size) { dirty.delete(key); continue; }
+      const flat = [];
+      for (const [f, v] of map) flat.push(f, JSON.stringify(v));
+      const hash = key === 'users' ? 'mooni:play:users' : `mooni:play:${key}`;
+      await redis(['HSET', hash, ...flat]);
+      // ระหว่างเขียนอาจมีของใหม่เข้ามา — ลบเฉพาะ field ที่ยังเป็นค่าเดิม
+      const cur = dirty.get(key);
+      for (const [f, v] of map) if (cur && cur.get(f) === v) cur.delete(f);
+      if (cur && !cur.size) dirty.delete(key);
+    }
+  }
+
+  /* ---------- รายงาน ---------- */
+
+  async function report(range, period) {
+    const p = periodInfo(range === 'month' ? 'month' : 'week', period || periodOf(range === 'month' ? 'month' : 'week', thDay(now())));
+    if (!p) return null;
+    await loadUsers();
+    const map = await monthMap(p.month);
+    const rows = new Map();          // uid|tiktok → row
+    const gameNames = {};
+    const gameTotal = {};
+    for (const [field, rec] of map) {
+      const [uid, tk, day] = field.split('|');
+      if (day < p.from || day > p.to) continue;
+      const key = `${uid}|${tk}`;
+      let row = rows.get(key);
+      if (!row) {
+        const u = users.get(uid) || {};
+        row = { uid, discord: u.name || uid, tiktok: tk === '-' ? '' : '@' + tk, games: {}, ms: 0, coins: 0 };
+        rows.set(key, row);
+      }
+      for (const [id, c] of Object.entries(rec.g || {})) {
+        const cell = (row.games[id] ||= { ms: 0, coins: 0 });
+        cell.ms += c.ms || 0; cell.coins += c.coins || 0;
+        row.ms += c.ms || 0; row.coins += c.coins || 0;
+        gameNames[id] = c.n || gameNames[id] || id;
+        gameTotal[id] = (gameTotal[id] || 0) + (c.coins || 0) + (c.ms || 0) / 60000;
+      }
+    }
+    const games = Object.keys(gameNames).sort((a, b) => gameTotal[b] - gameTotal[a]).map((id) => ({ id, name: gameNames[id] }));
+    const t = now();
+    const live = [...users].filter(([, u]) => t - u.at < LIVE_MS && u.active.length)
+      .map(([uid, u]) => ({ uid, discord: u.name, tiktok: u.tiktok ? '@' + u.tiktok : '', live: u.live, games: u.active.map((g) => g.n) }));
+    const list = [...rows.values()].sort((a, b) => b.coins - a.coins || b.ms - a.ms);
+    for (const r of list) r.playing = live.some((l) => l.uid === r.uid);
+    return {
+      range: p.range, period: p.period, label: p.label, from: p.from, to: p.to,
+      prev: shiftPeriod(p.range, p.period, -1), next: shiftPeriod(p.range, p.period, 1),
+      current: periodOf(p.range, thDay(t)), games, rows: list, live,
+      totals: { ms: list.reduce((s, r) => s + r.ms, 0), coins: list.reduce((s, r) => s + r.coins, 0), streamers: new Set(list.map((r) => r.uid)).size },
+      updatedAt: t,
+    };
+  }
+
+  /* ---------- Google Sheet ---------- */
+
+  /** รหัสของชีตถูกไหม — เทียบ SHA-256 ของรหัสกับค่าที่ฝังไว้ */
+  function sheetKeyOk(key) {
+    const want = Buffer.from(String(sheetKeyHash || '').toLowerCase(), 'hex');
+    if (want.length !== 32 || !key) return false;
+    const got = crypto.createHash('sha256').update(String(key)).digest();
+    return crypto.timingSafeEqual(got, want);
+  }
+
+  /** ข้อมูลให้ชีต: 4 สัปดาห์ล่าสุด (สัปดาห์ก่อน ๆ ได้ยอดที่แอปส่งมาช้า) · 2 เดือนล่าสุด */
+  async function sheetData() {
+    const today = thDay(now());
+    const slim = (r) => ({
+      period: r.period, label: r.label, games: r.games,
+      rows: r.rows.map((x) => ({ discord: x.discord, tiktok: x.tiktok, games: x.games })),
+    });
+    const lastN = async (range, n) => {
+      const list = [periodOf(range, today)];
+      while (list.length < n) list.unshift(shiftPeriod(range, list[0], -1));
+      const out = [];
+      for (const p of list) out.push(slim(await report(range, p)));
+      return out;
+    };
+    return { updatedAt: now(), weeks: await lastN('week', 4), months: await lastN('month', 2) };
+  }
+
+  return { ingest, flush, report, sheetKeyOk, sheetData, FLUSH_MS };
+}
+
+module.exports = { createPlayStats, periodInfo, periodOf, shiftPeriod, thDay };

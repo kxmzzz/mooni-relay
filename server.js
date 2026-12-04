@@ -1451,6 +1451,16 @@ async function gateRoleOk(uid, session, flag) {
   return !(exp && exp <= Date.now());
 }
 
+/* ---------- สถิติเล่นเกมของสตรีมเมอร์ยศ Uplimit (แอปส่งมา → Google Sheet ดึงทุก 1 นาที ผ่าน sheet-sync.gs) ---------- */
+const { createPlayStats } = require('./playstats');
+const playStats = createPlayStats({
+  upstash: STORE_ENABLED ? upstash : null,
+  verifySession,
+  isUplimit: (uid) => botCheckGuild2(uid),
+  // SHA-256 ของรหัสที่อยู่ในสคริปต์ชีต (รหัสจริงอยู่ในชีตของแอดมินเท่านั้น) · เปลี่ยนรหัสได้ด้วย env STATS_SHEET_KEY_SHA256
+  sheetKeyHash: envOf('STATS_SHEET_KEY_SHA256') || '82fd7b69a4395cfc007b754bce4360a7284c67d81a3e2f9d9a851deb48b9beea',
+});
+
 const game3dGate = createGame3dGate({
   verifySession,
   roleOk: gateRoleOk,
@@ -2122,6 +2132,23 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // แอปส่งสถิติเล่นเกม (นาที + ของขวัญต่อเกม) — เฉพาะยศ Uplimit
+  if (req.method === 'POST' && url.pathname === '/stats/play') {
+    readJson(req, 256 * 1024)
+      .then((data) => playStats.ingest(data))
+      .then((out) => { res.writeHead(out.code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(out.body)); })
+      .catch((e) => { console.error('[playstats]', e.message); try { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"stats failed"}'); } catch {} });
+    return;
+  }
+  // Google Sheet ดึงข้อมูล (Apps Script ทุก 1 นาที) — ต้องมีรหัสของชีต
+  if (req.method === 'GET' && url.pathname === '/stats/sheet') {
+    const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+    if (!playStats.sheetKeyOk(req.headers['x-sheet-key'])) return send(401, { error: 'รหัส Google Sheet ไม่ถูกต้อง' });
+    playStats.sheetData().then((d) => send(200, d))
+      .catch((e) => { console.error('[playstats] sheet:', e.message); try { send(500, { error: 'error' }); } catch {} });
+    return;
+  }
+
   // ล็อกอิน Discord / เช็คยศ
   if (req.method === 'GET' && url.pathname.startsWith('/auth/')) {
     handleAuth(req, res, url, cors).then((handled) => {
@@ -2364,6 +2391,14 @@ server.listen(PORT, () => {
   console.log(`หน้าจัดการสมาชิก: ${PUBLIC_URL}/panel`);
 
   // บอท Uplimit Media รันในโปรเซสเดียวกัน (ปิดตัวเองเงียบ ๆ ถ้าไม่ได้ตั้ง UPLIMIT_TOKEN)
+  // สถิติเกม: เขียนลง Upstash ทุก 5 นาที (และทันทีที่ปิดเกม)
+  setInterval(() => playStats.flush().catch((e) => console.error('[playstats] flush:', e.message)), playStats.FLUSH_MS).unref?.();
+  // Render สั่งปิด (deploy ใหม่/ย้ายเครื่อง) → เขียนสถิติที่ค้างลง Upstash ก่อนออก
+  process.once('SIGTERM', () => {
+    playStats.flush().catch(() => {}).finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 8000).unref?.();
+  });
+
   uplimit.startUplimit().catch((err) => console.error('[uplimit] เริ่มไม่สำเร็จ:', err.message));
 
   // ยศเปลี่ยนในดิสหลัก/ดิสที่สอง → ล้างแคช + บอกแอปของคนนั้นให้เช็คใหม่ทันที (ไม่ต้องรอรอบ 30 วิ)
