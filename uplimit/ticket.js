@@ -8,12 +8,32 @@ const {
   ButtonBuilder,
   ButtonStyle,
   MessageFlags,
+  AttachmentBuilder,
 } = require('discord.js');
+const path = require('path');
 const config = require('./config');
 const { getMessages } = require('./store');
 const { buildMessage } = require('./render');
 
 const OWNER_TAG = 'ticket-owner:';
+
+/** ข้อความอัตโนมัติ + รูปวิธีหารหัสเชิญ TikTok — ส่งเฉพาะตั๋ว "สนใจเข้าสังกัด" */
+const JOIN_GUIDE_TEXT = 'สวัสดีครับรบกวนส่งรหัสตรงนี้ให้หน่อยครับ';
+const JOIN_GUIDE_IMAGE = path.join(__dirname, 'invite-code-guide.webp');   // ไฟล์ต้นฉบับจากแอดมิน ห้ามแก้/แปลง
+
+/** ปุ่มนี้คือ "สนใจเข้าสังกัด" ไหม (ดูจากชื่อปุ่ม/ชื่อห้อง ถ้าไม่มีค่าตั้งใช้ปุ่มแรก) */
+function isJoinTicket(spec, index) {
+  if (spec) return /สังกัด/.test(`${spec.ticketName || ''} ${spec.label || ''}`);
+  return index === 0;
+}
+
+/** ส่งข้อความขอรหัส แล้วตามด้วยรูปวิธีหารหัส (2 ข้อความ ตามลำดับ) */
+async function sendJoinGuide(channel) {
+  await channel.send({ content: JOIN_GUIDE_TEXT });
+  await channel.send({
+    files: [new AttachmentBuilder(JOIN_GUIDE_IMAGE, { name: 'invite-code-guide.webp' })],
+  });
+}
 
 const BUTTON_STYLES = {
   primary: ButtonStyle.Primary,
@@ -248,6 +268,13 @@ async function handleCreateButton(interaction) {
   });
 
   await interaction.editReply({ content: `✅ สร้างตั๋วแล้ว: ${ticketChannel}` });
+
+  // ตั๋ว "สนใจเข้าสังกัด" → ขอรหัสเชิญ + รูปวิธีหา (ส่งไม่ได้ก็ไม่กระทบห้องตั๋ว)
+  if (isJoinTicket(spec, match ? Number(match[1]) : 0)) {
+    await sendJoinGuide(ticketChannel).catch((err) =>
+      console.error('[uplimit] ส่งข้อความขอรหัสเชิญไม่สำเร็จ:', err.message),
+    );
+  }
 }
 
 /** ปุ่มปิดตั๋ว (เฉพาะทีมงาน — แสดงการยืนยันก่อนลบห้อง) */
@@ -319,4 +346,13 @@ async function handleTicketButton(interaction) {
   }
 }
 
-module.exports = { panelCommand, handlePanelCommand, handleTicketButton, buildPanelRow };
+module.exports = {
+  panelCommand,
+  handlePanelCommand,
+  handleTicketButton,
+  buildPanelRow,
+  isJoinTicket,
+  sendJoinGuide,
+  JOIN_GUIDE_TEXT,
+  JOIN_GUIDE_IMAGE,
+};
