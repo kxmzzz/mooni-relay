@@ -203,3 +203,25 @@ test('post links the Google Sheet the script reported (and ignores other URLs)',
   assert.equal(btn.label, 'เปิด Google Sheet');
   assert.equal(posts[1].embeds[0].url, url);
 });
+
+test('admin correction sets the period total, survives app re-sends, later gifts still add, month follows', async () => {
+  const { ps } = make();
+  const lunar = (coins) => body({ days: { '2026-12-03': { thisisboyd: { up_boxsmash: { n: 'UP-BOXSMASH', ms: 116 * 60000, coins } } } } });
+  await ps.ingest(lunar(23799));
+  const out = await ps.adjust('week', '2026-12-w1', '@ThisIsBoyd', 'up-boxsmash', 2104);
+  assert.equal(out.ok, true);
+  assert.equal(out.before, 23799);
+  assert.equal(out.after, 2104);
+  const coinsOf = async (range, period) => (await ps.report(range, period)).rows[0].games.up_boxsmash.coins;
+  assert.equal(await coinsOf('week', '2026-12-w1'), 2104);
+  await ps.ingest(lunar(23799));                       // แอปส่งยอดเดิม (ที่ยังรวมของทดสอบ) มาทับ
+  assert.equal(await coinsOf('week', '2026-12-w1'), 2104);
+  await ps.ingest(lunar(23799 + 500));                 // ของขวัญจริงเข้ามาเพิ่ม 500
+  assert.equal(await coinsOf('week', '2026-12-w1'), 2604);
+  assert.equal(await coinsOf('month', '2026-12'), 2604);
+  const rep = await ps.report('week', '2026-12-w1');
+  assert.equal(rep.totals.coins, 6000 + 2500 + 2604 - 6000 - 2500);   // แถวนี้มีแค่ BOXSMASH ในรอบนี้
+  assert.equal((await ps.adjust('week', '2026-12-w1', 'thisisboyd', 'UP-BOXSMASH', 2604)).before, 2604);   // แก้ซ้ำได้
+  assert.equal((await ps.adjust('week', '2026-12-w1', 'nobody', 'UP-BOXSMASH', 1)).ok, false);
+  assert.equal((await ps.adjust('week', '2026-12-w1', 'thisisboyd', 'UP-BOXSMASH', -5)).ok, false);
+});

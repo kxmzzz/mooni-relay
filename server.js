@@ -2175,6 +2175,17 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // แอดมินแก้ยอดเพชรของ (ช่อง TikTok + เกม) ในช่วงหนึ่ง — ใช้รหัสเดียวกับชีต
+  if (req.method === 'POST' && url.pathname === '/stats/adjust') {
+    const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+    if (!playStats.sheetKeyOk(req.headers['x-sheet-key'])) return send(401, { error: 'รหัสไม่ถูกต้อง' });
+    readJson(req, 4096)
+      .then((d) => playStats.adjust(d.range, d.period, d.tiktok, d.game, d.coins))
+      .then((out) => send(out.ok ? 200 : 400, out))
+      .catch((e) => { try { send(500, { error: e.message }); } catch {} });
+    return;
+  }
+
   // ล็อกอิน Discord / เช็คยศ
   if (req.method === 'GET' && url.pathname.startsWith('/auth/')) {
     handleAuth(req, res, url, cors).then((handled) => {

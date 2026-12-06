@@ -26,6 +26,7 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIKTOK_RE = /^[a-z0-9._-]{1,40}$/;
 const GAME_RE = /^[a-z0-9:_-]{1,40}$/;
 const UID_RE = /^\d{5,25}$/;
+const ADJ = 'adj';                  // field ยอดแก้โดยแอดมิน (uid ของแอปเป็นตัวเลขล้วน ไม่ชนกัน)
 
 const clip = (s, n = 40) => String(s ?? '').replace(/[\u0000-\u001f|]/g, '').trim().slice(0, n);
 const num = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
@@ -218,6 +219,42 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     }
   }
 
+  /* ---------- แอดมินแก้ยอดเพชร ----------
+   * ตั้งยอดเพชรของ (ช่อง TikTok + เกม) ในช่วงนั้นให้เป็น coins — เก็บเป็น "ส่วนต่าง" ไว้คนละ field กับของแอป
+   * แอปส่งยอดสะสมของวันมาทับเมื่อไหร่ ส่วนต่างก็ยังอยู่ · ของขวัญจริงที่เข้ามาหลังจากนี้บวกต่อได้ปกติ */
+  async function adjust(range, period, tiktok, game, coins) {
+    const p = periodInfo(range === 'month' ? 'month' : 'week', String(period || ''));
+    if (!p) return { ok: false, error: 'ช่วงเวลาไม่ถูกต้อง' };
+    const tk = String(tiktok || '').trim().replace(/^@/, '').toLowerCase();
+    const want = String(game || '').trim().toLowerCase();
+    const target = Number(coins);
+    if (!tk || !want || !Number.isFinite(target) || target < 0) return { ok: false, error: 'ข้อมูลไม่ครบ (tiktok, game, coins)' };
+    const map = await monthMap(p.month);
+    let current = 0, last = null;
+    for (const [field, rec] of map) {
+      const parts = field.split('|');
+      const adj = parts[0] === ADJ;
+      const [uid, ftk, day] = adj ? parts.slice(1) : parts;
+      if (ftk !== tk || day < p.from || day > p.to) continue;
+      for (const [id, c] of Object.entries(rec.g || {})) {
+        if (id.toLowerCase() !== want && String(c.n || '').trim().toLowerCase() !== want) continue;
+        current += c.coins || 0;
+        if (!adj && (!last || day > last.day)) last = { uid, day, id, n: c.n || id };
+      }
+    }
+    if (!last) return { ok: false, error: 'ไม่พบข้อมูลของ @' + tk + ' เกม ' + game + ' ในช่วงนี้' };
+    const delta = Math.round(target) - current;
+    const field = `${ADJ}|${last.uid}|${tk}|${last.day}`;
+    const old = map.get(field) || { g: {} };
+    const rec = { g: { ...old.g, [last.id]: { n: last.n, ms: 0, coins: ((old.g[last.id] && old.g[last.id].coins) || 0) + delta } } };
+    map.set(field, rec);
+    if (!dirty.has(p.month)) dirty.set(p.month, new Map());
+    dirty.get(p.month).set(field, rec);
+    await flush();
+    log.log?.(`[playstats] แก้ยอด @${tk} ${last.n} ${p.period}: ${current} → ${Math.round(target)}`);
+    return { ok: true, period: p.period, tiktok: '@' + tk, game: last.n, before: current, after: Math.round(target) };
+  }
+
   /* ---------- รายงาน ---------- */
 
   async function report(range, period) {
@@ -229,7 +266,9 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     const gameNames = {};
     const gameTotal = {};
     for (const [field, rec] of map) {
-      const [uid, tk, day] = field.split('|');
+      // field จากแอป = uid|tiktok|day · ยอดแก้โดยแอดมิน = adj|uid|tiktok|day (coins เป็นส่วนต่าง ติดลบได้)
+      const parts = field.split('|');
+      const [uid, tk, day] = parts[0] === ADJ ? parts.slice(1) : parts;
       if (day < p.from || day > p.to) continue;
       const key = `${uid}|${tk}`;
       let row = rows.get(key);
@@ -245,6 +284,11 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
         gameNames[id] = c.n || gameNames[id] || id;
         gameTotal[id] = (gameTotal[id] || 0) + (c.coins || 0) + (c.ms || 0) / 60000;
       }
+    }
+    // ยอดแก้ไม่ทำให้ติดลบ
+    for (const row of rows.values()) {
+      for (const cell of Object.values(row.games)) if (cell.coins < 0) cell.coins = 0;
+      row.coins = Object.values(row.games).reduce((s, c) => s + c.coins, 0);
     }
     const games = Object.keys(gameNames).sort((a, b) => gameTotal[b] - gameTotal[a]).map((id) => ({ id, name: gameNames[id] }));
     const t = now();
@@ -394,7 +438,7 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     return done;
   }
 
-  return { ingest, flush, report, sheetKeyOk, sheetData, setSheetUrl, discordMessage, postReport, autoPost, FLUSH_MS };
+  return { ingest, flush, report, adjust, sheetKeyOk, sheetData, setSheetUrl, discordMessage, postReport, autoPost, FLUSH_MS };
 }
 
 module.exports = { createPlayStats, periodInfo, periodOf, shiftPeriod, thDay };
