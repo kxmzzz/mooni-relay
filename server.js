@@ -1451,6 +1451,10 @@ async function gateRoleOk(uid, session, flag) {
   return !(exp && exp <= Date.now());
 }
 
+/* ---------- LIVE NOW: ช่องที่กำลังไลฟ์ผ่าน Mooni ตอนนี้ ---------- */
+const { createLiveNow } = require('./livenow');
+const liveNow = createLiveNow({ verifySession });
+
 /* ---------- สถิติเล่นเกมของสตรีมเมอร์ยศ Uplimit (แอปส่งมา → Google Sheet ดึงทุก 1 นาที ผ่าน sheet-sync.gs) ---------- */
 const { createPlayStats } = require('./playstats');
 const playStats = createPlayStats({
@@ -2153,6 +2157,14 @@ const server = http.createServer((req, res) => {
       .then((data) => playStats.ingest(data))
       .then((out) => { res.writeHead(out.code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(out.body)); })
       .catch((e) => { console.error('[playstats]', e.message); try { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"stats failed"}'); } catch {} });
+    return;
+  }
+  // LIVE NOW: แอปบอกว่าช่องกำลังไลฟ์ / ขอรายชื่อช่องที่ไลฟ์อยู่ (ต้องล็อกอิน)
+  if (req.method === 'POST' && url.pathname === '/live/now') {
+    readJson(req, 16 * 1024)
+      .then((data) => liveNow.handle(data))
+      .then((out) => { res.writeHead(out.code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(out.body)); })
+      .catch((e) => { console.error('[livenow]', e.message); try { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"live failed"}'); } catch {} });
     return;
   }
   // Google Sheet ดึงข้อมูล (Apps Script ทุก 1 นาที) — ต้องมีรหัสของชีต
