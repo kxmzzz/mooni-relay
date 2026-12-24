@@ -438,7 +438,7 @@ function createPlayStats({ upstash = null, verifySession, isUplimit, sheetKeyHas
     return done;
   }
 
-  return { ingest, flush, report, adjust, sheetKeyOk, sheetData, setSheetUrl, discordMessage, postReport, autoPost, FLUSH_MS };
+  return { ingest, flush, uplimitOk, report, adjust, sheetKeyOk, sheetData, setSheetUrl, discordMessage, postReport, autoPost, FLUSH_MS };
 }
 
 module.exports = { createPlayStats, periodInfo, periodOf, shiftPeriod, thDay };

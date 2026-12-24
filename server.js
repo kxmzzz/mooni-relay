@@ -1455,6 +1455,14 @@ async function gateRoleOk(uid, session, flag) {
 const { createLiveNow } = require('./livenow');
 const liveNow = createLiveNow({ verifySession });
 
+/* ---------- ท็อปคนส่งของขวัญรวมทั้งแอป (โอเวอร์เลย์ท็อป 3 Uplimit) ---------- */
+const { createGifterBoard } = require('./gifterboard');
+const gifterBoard = createGifterBoard({
+  upstash: STORE_ENABLED ? upstash : null,
+  verifySession,
+  isUplimit: (uid) => playStats.uplimitOk(uid),
+});
+
 /* ---------- สถิติเล่นเกมของสตรีมเมอร์ยศ Uplimit (แอปส่งมา → Google Sheet ดึงทุก 1 นาที ผ่าน sheet-sync.gs) ---------- */
 const { createPlayStats } = require('./playstats');
 const playStats = createPlayStats({
@@ -2167,6 +2175,14 @@ const server = http.createServer((req, res) => {
       .catch((e) => { console.error('[livenow]', e.message); try { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"live failed"}'); } catch {} });
     return;
   }
+  // ท็อปคนส่งของขวัญรวมทั้งแอป: ส่งยอด + ขออันดับในคำขอเดียว — เฉพาะยศ Uplimit
+  if (req.method === 'POST' && url.pathname === '/stats/gifters') {
+    readJson(req, 1536 * 1024)
+      .then((data) => gifterBoard.handle(data))
+      .then((out) => { res.writeHead(out.code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(out.body)); })
+      .catch((e) => { console.error('[gifterboard]', e.message); try { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"gifters failed"}'); } catch {} });
+    return;
+  }
   // Google Sheet ดึงข้อมูล (Apps Script ทุก 1 นาที) — ต้องมีรหัสของชีต
   if (req.method === 'GET' && url.pathname === '/stats/sheet') {
     const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -2448,7 +2464,7 @@ server.listen(PORT, () => {
     .catch((e) => console.error('[playstats] autoPost:', e.message)), 10 * 60 * 1000).unref?.();
   // Render สั่งปิด (deploy ใหม่/ย้ายเครื่อง) → เขียนสถิติที่ค้างลง Upstash ก่อนออก
   process.once('SIGTERM', () => {
-    playStats.flush().catch(() => {}).finally(() => process.exit(0));
+    Promise.allSettled([playStats.flush(), gifterBoard.flush()]).finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 8000).unref?.();
   });
 
